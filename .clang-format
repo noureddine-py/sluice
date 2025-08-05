@@ -1,0 +1,27 @@
+# Rivet formatting. Enforced in CI with clang-format 18.1.8 (see tools/format.sh).
+BasedOnStyle: Google
+Language: Cpp
+Standard: c++20
+IndentWidth: 4
+ColumnLimit: 100
+AccessModifierOffset: -2
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+BreakBeforeBinaryOperators: NonAssignment
+DerivePointerAlignment: false
+PointerAlignment: Left
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^<rivet/'
+    Priority: 3
+  - Regex: '^"'
+    Priority: 4
+  - Regex: '^<(asio|gtest|gmock|openssl)'
+    Priority: 2
+  - Regex: '^<.*'
+    Priority: 1
+InsertBraces: true
+QualifierAlignment: Left
+SortIncludes: CaseSensitive
+SpacesBeforeTrailingComments: 2

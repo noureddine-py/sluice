@@ -1,0 +1,25 @@
+# Build trees (CMake presets place every configuration under build/)
+/build/
+/out/
+compile_commands.json
+
+# Editor and OS state
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Local tool caches
+.cache/
+__pycache__/
+*.pyc
+
+# Fuzzing and coverage artefacts produced locally
+crash-*
+leak-*
+timeout-*
+oom-*
+*.profraw
+*.profdata
+*.gcda
+*.gcno
