@@ -1,0 +1,35 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(rivet
+  VERSION 0.1.0
+  DESCRIPTION "Single-node durable event-streaming server, client library and tools"
+  HOMEPAGE_URL "https://github.com/noureddine-py/rivet"
+  LANGUAGES CXX)
+
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "Rivet 0.1 supports Linux only (see docs/contracts/delivery.md section 9)")
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+option(RIVET_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
+option(RIVET_BUILD_FUZZERS "Build fuzz targets (libFuzzer with Clang, corpus replay otherwise)" OFF)
+option(RIVET_BUILD_BENCH "Build rivet-bench" ${PROJECT_IS_TOP_LEVEL})
+
+list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+include(RivetWarnings)
+include(RivetSanitizers)
+
+find_package(Threads REQUIRED)
+include(RivetDependencies)
+
+add_subdirectory(src)
+
+if(RIVET_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

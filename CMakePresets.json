@@ -1,0 +1,158 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "RIVET_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "dev",
+      "displayName": "Debug build with tests (default compiler)",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "gcc",
+      "displayName": "Debug build with GCC",
+      "inherits": "dev",
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "g++" }
+    },
+    {
+      "name": "clang",
+      "displayName": "Debug build with Clang",
+      "inherits": "dev",
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "clang++" }
+    },
+    {
+      "name": "release",
+      "displayName": "Optimised build with debug info and assertions disabled",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+    },
+    {
+      "name": "asan",
+      "displayName": "AddressSanitizer + UndefinedBehaviorSanitizer",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "RIVET_SANITIZER": "address,undefined"
+      }
+    },
+    {
+      "name": "tsan",
+      "displayName": "ThreadSanitizer",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "RIVET_SANITIZER": "thread"
+      }
+    },
+    {
+      "name": "coverage",
+      "displayName": "GCC coverage instrumentation",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "g++",
+        "RIVET_COVERAGE": "ON"
+      }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "Clang libFuzzer targets with ASan/UBSan",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "RIVET_SANITIZER": "address,undefined",
+        "RIVET_BUILD_FUZZERS": "ON",
+        "RIVET_BUILD_BENCH": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "gcc", "configurePreset": "gcc" },
+    { "name": "clang", "configurePreset": "clang" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "asan", "configurePreset": "asan" },
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "coverage", "configurePreset": "coverage" },
+    { "name": "fuzz", "configurePreset": "fuzz" }
+  ],
+  "testPresets": [
+    {
+      "name": "test-base",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "timeout": 300 }
+    },
+    {
+      "name": "dev",
+      "inherits": "test-base",
+      "configurePreset": "dev",
+      "filter": { "exclude": { "label": "stress" } }
+    },
+    {
+      "name": "unit",
+      "inherits": "test-base",
+      "configurePreset": "dev",
+      "filter": { "include": { "label": "unit" } }
+    },
+    {
+      "name": "integration",
+      "inherits": "test-base",
+      "configurePreset": "dev",
+      "filter": { "include": { "label": "integration|recovery|e2e" } }
+    },
+    {
+      "name": "gcc",
+      "inherits": "test-base",
+      "configurePreset": "gcc",
+      "filter": { "exclude": { "label": "stress" } }
+    },
+    {
+      "name": "clang",
+      "inherits": "test-base",
+      "configurePreset": "clang",
+      "filter": { "exclude": { "label": "stress" } }
+    },
+    {
+      "name": "release",
+      "inherits": "test-base",
+      "configurePreset": "release",
+      "filter": { "exclude": { "label": "stress" } }
+    },
+    {
+      "name": "asan",
+      "inherits": "test-base",
+      "configurePreset": "asan",
+      "filter": { "exclude": { "label": "stress" } }
+    },
+    {
+      "name": "tsan",
+      "inherits": "test-base",
+      "configurePreset": "tsan",
+      "filter": { "exclude": { "label": "stress" } }
+    },
+    {
+      "name": "coverage",
+      "inherits": "test-base",
+      "configurePreset": "coverage",
+      "filter": { "exclude": { "label": "stress" } }
+    },
+    {
+      "name": "stress",
+      "inherits": "test-base",
+      "configurePreset": "release",
+      "filter": { "include": { "label": "stress" } },
+      "execution": { "timeout": 1800 }
+    }
+  ]
+}
