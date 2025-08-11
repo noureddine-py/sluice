@@ -1,6 +1,7 @@
 add_library(rivet_base STATIC
   assert.cpp
   bytes.cpp
+  crc32c.cpp
   error.cpp)
 target_include_directories(rivet_base
   PUBLIC
