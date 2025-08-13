@@ -15,4 +15,5 @@ function(rivet_add_gtest name)
     PROPERTIES LABELS "${ARG_LABEL}" TIMEOUT ${ARG_TIMEOUT})
 endfunction()
 
+add_subdirectory(support)
 add_subdirectory(unit)
