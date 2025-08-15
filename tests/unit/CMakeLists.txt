@@ -7,3 +7,9 @@ rivet_add_gtest(rivet_base_test
     base/crc32c_test.cpp
     base/result_test.cpp
   LIBS rivet_base rivet_test_support)
+
+rivet_add_gtest(rivet_io_test
+  LABEL unit
+  SOURCES
+    io/posix_file_system_test.cpp
+  LIBS rivet_io rivet_test_support)

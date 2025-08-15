@@ -1,5 +1,6 @@
 add_library(rivet_test_support STATIC
-  manual_clock.cpp)
+  manual_clock.cpp
+  temp_dir.cpp)
 target_include_directories(rivet_test_support PUBLIC "${PROJECT_SOURCE_DIR}/tests")
 target_link_libraries(rivet_test_support PUBLIC rivet_base GTest::gtest)
 rivet_set_warnings(rivet_test_support)
