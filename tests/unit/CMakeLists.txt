@@ -13,3 +13,9 @@ rivet_add_gtest(rivet_io_test
   SOURCES
     io/posix_file_system_test.cpp
   LIBS rivet_io rivet_test_support)
+
+rivet_add_gtest(rivet_record_test
+  LABEL unit
+  SOURCES
+    record/batch_format_test.cpp
+  LIBS rivet_record)
