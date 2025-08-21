@@ -19,3 +19,9 @@ rivet_add_gtest(rivet_record_test
   SOURCES
     record/batch_format_test.cpp
   LIBS rivet_record)
+
+rivet_add_gtest(rivet_storage_test
+  LABEL unit
+  SOURCES
+    storage/offset_index_test.cpp
+  LIBS rivet_storage rivet_test_support)
