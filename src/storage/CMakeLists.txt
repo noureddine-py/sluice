@@ -1,4 +1,5 @@
 add_library(rivet_storage STATIC
-  offset_index.cpp)
+  offset_index.cpp
+  segment.cpp)
 target_link_libraries(rivet_storage PUBLIC rivet_record rivet_io)
 rivet_set_warnings(rivet_storage)

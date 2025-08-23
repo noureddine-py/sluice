@@ -18,6 +18,10 @@
 
 namespace rivet {
 
+// Rivet targets 64-bit Linux only. File positions, offsets and buffer sizes
+// are freely converted between std::size_t and std::uint64_t on that basis.
+static_assert(sizeof(std::size_t) == sizeof(std::uint64_t), "Rivet requires a 64-bit platform");
+
 using Bytes = std::vector<std::byte>;
 using ByteSpan = std::span<const std::byte>;
 using MutableByteSpan = std::span<std::byte>;
