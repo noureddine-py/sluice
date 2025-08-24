@@ -131,14 +131,16 @@ class [[nodiscard]] Result {
         require_value();
         return *std::get_if<0>(&storage_);
     }
-    [[nodiscard]] T&& value() && {
+    // Moves the value out. Returns by value (not T&&) so that expressions like
+    // `for (auto& x : make_result().value())` do not bind to a dead temporary.
+    [[nodiscard]] T value() && {
         require_value();
         return std::move(*std::get_if<0>(&storage_));
     }
 
     [[nodiscard]] T& operator*() & { return value(); }
     [[nodiscard]] const T& operator*() const& { return value(); }
-    [[nodiscard]] T&& operator*() && { return std::move(*this).value(); }
+    [[nodiscard]] T operator*() && { return std::move(*this).value(); }
     [[nodiscard]] T* operator->() { return &value(); }
     [[nodiscard]] const T* operator->() const { return &value(); }
 
@@ -151,7 +153,7 @@ class [[nodiscard]] Result {
         require_error();
         return *std::get_if<1>(&storage_);
     }
-    [[nodiscard]] Error&& error() && {
+    [[nodiscard]] Error error() && {
         require_error();
         return std::move(*std::get_if<1>(&storage_));
     }
@@ -192,7 +194,7 @@ class [[nodiscard]] Result<void> {
         }
         return *error_;
     }
-    [[nodiscard]] Error&& error() && {
+    [[nodiscard]] Error error() && {
         if (ok()) {
             detail::throw_bad_result_access("Status::error() called on success");
         }
