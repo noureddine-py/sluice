@@ -1,0 +1,436 @@
+#include "storage/partition_log.hpp"
+
+#include <algorithm>
+#include <format>
+#include <limits>
+
+#include "base/assert.hpp"
+#include "base/checked.hpp"
+#include "base/try.hpp"
+
+namespace rivet::storage {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr std::string_view kDeletedSuffix = ".deleted";
+constexpr std::string_view kTmpSuffix = ".tmp";
+constexpr std::string_view kIndexSuffix = ".idx";
+
+Error unavailable(std::string_view reason) {
+    return make_error(ErrorCode::partition_unavailable, "partition failed: {}", reason);
+}
+
+}  // namespace
+
+Status PartitionConfig::validate() const {
+    if (segment_bytes < kMinSegmentBytes || segment_bytes > kMaxSegmentBytes) {
+        return make_error(ErrorCode::invalid_argument, "segment_bytes must be in [{}, {}], got {}",
+                          kMinSegmentBytes, kMaxSegmentBytes, segment_bytes);
+    }
+    if (segment_ms <= 0) {
+        return make_error(ErrorCode::invalid_argument, "segment_ms must be positive, got {}",
+                          segment_ms);
+    }
+    if (index_interval_bytes == 0) {
+        return make_error(ErrorCode::invalid_argument, "index_interval_bytes must be positive");
+    }
+    return {};
+}
+
+PartitionLog::PartitionLog(Passkey, io::FileSystem& fs, fs::path dir, const PartitionConfig& config,
+                           const Clock& clock)
+    : fs_(&fs), dir_(std::move(dir)), config_(config), clock_(&clock) {}
+
+Result<std::unique_ptr<PartitionLog>> PartitionLog::open(io::FileSystem& fs, fs::path dir,
+                                                         const PartitionConfig& config,
+                                                         const Clock& clock,
+                                                         PartitionRecovery& recovery) {
+    RIVET_TRY(config.validate());
+    auto log = std::make_unique<PartitionLog>(Passkey{}, fs, std::move(dir), config, clock);
+    if (Status recovered = log->recover(recovery); !recovered.ok()) {
+        log->fail(recovered.error().to_string());
+        log->segments_.clear();
+        recovery.notes.push_back("recovery failed: " + recovered.error().to_string());
+    }
+    return log;
+}
+
+Status PartitionLog::recover(PartitionRecovery& recovery) {
+    RIVET_ASSIGN_OR_RETURN(const std::vector<std::string> names, fs_->list_directory(dir_));
+
+    std::vector<std::uint64_t> bases;
+    std::vector<std::string> indexes;
+    for (const std::string& name : names) {
+        if (name.ends_with(kDeletedSuffix) || name.ends_with(kTmpSuffix)) {
+            // Remnant of an interrupted segment removal or atomic index write.
+            RIVET_TRY(fs_->remove_file(dir_ / name));
+            ++recovery.files_removed;
+            recovery.notes.push_back("removed leftover file " + name);
+        } else if (const auto base = parse_segment_file_name(name)) {
+            bases.push_back(*base);
+        } else if (name.ends_with(kIndexSuffix)) {
+            indexes.push_back(name);
+        } else {
+            recovery.notes.push_back("ignored unexpected file " + name);
+        }
+    }
+    std::sort(bases.begin(), bases.end());
+    for (const std::string& idx : indexes) {
+        const bool has_segment = std::any_of(
+            bases.begin(), bases.end(), [&](std::uint64_t b) { return index_file_name(b) == idx; });
+        if (!has_segment) {
+            RIVET_TRY(fs_->remove_file(dir_ / idx));
+            ++recovery.files_removed;
+            recovery.notes.push_back("removed orphan index " + idx);
+        }
+    }
+    if (recovery.files_removed > 0) {
+        RIVET_TRY(fs_->sync_directory(dir_));
+    }
+
+    const SegmentOptions options{.index_interval_bytes = config_.index_interval_bytes};
+    if (bases.empty()) {
+        RIVET_ASSIGN_OR_RETURN(auto first,
+                               Segment::create(*fs_, dir_, 0, clock_->wall_time_ms(), options));
+        RIVET_TRY(fs_->sync_directory(dir_));
+        segments_.push_back(std::move(first));
+        recovery.created = true;
+    } else {
+        for (std::size_t i = 0; i + 1 < bases.size(); ++i) {
+            SegmentRecovery seg_rec;
+            RIVET_ASSIGN_OR_RETURN(auto seg,
+                                   Segment::open_sealed(*fs_, dir_, bases[i], options, seg_rec));
+            if (seg->next_offset() != bases[i + 1]) {
+                return make_error(ErrorCode::corrupt_data,
+                                  "segment {} ends at offset {} but the next segment starts at {}",
+                                  bases[i], seg->next_offset(), bases[i + 1]);
+            }
+            if (seg_rec.index_rebuilt) {
+                ++recovery.indexes_rebuilt;
+                recovery.notes.push_back(
+                    std::format("rebuilt index for segment {}{}", bases[i],
+                                seg_rec.index_error.empty() ? "" : ": " + seg_rec.index_error));
+            }
+            segments_.push_back(std::move(seg));
+        }
+        SegmentRecovery active_rec;
+        RIVET_ASSIGN_OR_RETURN(
+            auto active, Segment::open_active(*fs_, dir_, bases.back(), clock_->wall_time_ms(),
+                                              options, active_rec));
+        if (active_rec.truncated_bytes > 0) {
+            recovery.truncated_bytes += active_rec.truncated_bytes;
+            recovery.notes.push_back(std::format("truncated {} bytes from active segment {}: {}",
+                                                 active_rec.truncated_bytes, bases.back(),
+                                                 active_rec.header_rewritten
+                                                     ? "interrupted segment creation"
+                                                     : active_rec.truncation_reason));
+        }
+        segments_.push_back(std::move(active));
+    }
+
+    recovery.segments = segments_.size();
+    log_start_offset_ = segments_.front()->base_offset();
+    log_end_offset_ = segments_.back()->next_offset();
+    // Whatever survived recovery is on disk and was verified, so all of it is
+    // visible. For os_buffered topics this may include records that were never
+    // synced; they are visible to this process exactly as before the restart.
+    high_watermark_ = log_end_offset_;
+    active_visible_position_ = segments_.back()->size_bytes();
+    if (segments_.back()->next_offset() > segments_.back()->base_offset()) {
+        active_first_append_ms_ = segments_.back()->created_ms();
+    }
+    return {};
+}
+
+std::shared_ptr<Segment> PartitionLog::active() const {
+    const std::scoped_lock lock(mu_);
+    RIVET_ASSERT(!segments_.empty(), "healthy partition has an active segment");
+    return segments_.back();
+}
+
+Status PartitionLog::check_healthy() const {
+    const std::scoped_lock lock(mu_);
+    if (state_ == PartitionState::failed) {
+        return unavailable(failure_reason_);
+    }
+    return {};
+}
+
+void PartitionLog::fail(std::string reason) const {
+    const std::scoped_lock lock(mu_);
+    if (state_ != PartitionState::failed) {
+        state_ = PartitionState::failed;
+        failure_reason_ = std::move(reason);
+    }
+}
+
+Status PartitionLog::roll(std::int64_t now_ms) {
+    const std::shared_ptr<Segment> old = active();
+    // Seal first: once the new segment exists, the old one must already be
+    // durable, so recovery can treat every non-final segment as complete.
+    if (Status sealed = old->seal(); !sealed.ok()) {
+        fail("sealing segment failed: " + sealed.error().message());
+        return Error(ErrorCode::storage_failure, sealed.error().message());
+    }
+    // The index is derived; failing to write it only slows the next startup.
+    (void)old->write_index();
+
+    const SegmentOptions options{.index_interval_bytes = config_.index_interval_bytes};
+    auto created = Segment::create(*fs_, dir_, old->next_offset(), now_ms, options);
+    if (!created.ok()) {
+        fail("creating segment failed after sealing: " + created.error().message());
+        return Error(ErrorCode::storage_failure, created.error().message());
+    }
+    if (Status synced = fs_->sync_directory(dir_); !synced.ok()) {
+        fail("syncing partition directory failed: " + synced.error().message());
+        return Error(ErrorCode::storage_failure, synced.error().message());
+    }
+
+    active_first_append_ms_.reset();
+    const std::scoped_lock lock(mu_);
+    segments_.push_back(std::move(created).value());
+    if (config_.durability == Durability::fsync) {
+        // Sealing synced every record of the old segment.
+        high_watermark_ = old->next_offset();
+    }
+    active_visible_position_ = kSegmentHeaderSize;
+    return {};
+}
+
+Result<AppendResult> PartitionLog::append(MutableByteSpan batch,
+                                          const record::BatchHeader& header) {
+    RIVET_TRY(check_healthy());
+    RIVET_ASSERT(header.batch_length == batch.size(), "header describes the batch");
+
+    std::shared_ptr<Segment> seg = active();
+    const std::uint64_t base = seg->next_offset();
+    const auto next = checked_add<std::uint64_t>(base, header.record_count);
+    if (!next || *next > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        return make_error(ErrorCode::resource_exhausted, "partition offset space exhausted");
+    }
+
+    const std::int64_t now_ms = clock_->wall_time_ms();
+    const bool has_data = seg->next_offset() > seg->base_offset();
+    const bool size_due = seg->size_bytes() + batch.size() > config_.segment_bytes;
+    const bool offsets_due = *next - seg->base_offset() > 0xFFFFFFFFULL;
+    const bool age_due =
+        active_first_append_ms_ && now_ms - *active_first_append_ms_ >= config_.segment_ms;
+    if (has_data && (size_due || offsets_due || age_due)) {
+        RIVET_TRY(roll(now_ms));
+        seg = active();
+    }
+
+    record::assign_base_offset(batch, base);
+    record::BatchHeader stamped = header;
+    stamped.base_offset = base;
+
+    if (Status written = seg->append(batch, stamped); !written.ok()) {
+        if (written.code() == ErrorCode::storage_failure) {
+            fail(written.error().message());
+        }
+        return std::move(written).error();
+    }
+    unsynced_ = true;
+    if (!active_first_append_ms_) {
+        active_first_append_ms_ = now_ms;
+    }
+
+    const std::scoped_lock lock(mu_);
+    log_end_offset_ = *next;
+    if (config_.durability == Durability::os_buffered) {
+        high_watermark_ = *next;
+        active_visible_position_ = seg->size_bytes();
+    }
+    return AppendResult{.base_offset = base,
+                        .record_count = header.record_count,
+                        .visible = config_.durability == Durability::os_buffered};
+}
+
+Status PartitionLog::sync() {
+    RIVET_TRY(check_healthy());
+    if (!unsynced_) {
+        return {};
+    }
+    const std::shared_ptr<Segment> seg = active();
+    // Capture what this sync covers before syncing: the writer is the only
+    // appender and is the caller, so nothing is appended concurrently.
+    const std::uint64_t covered_offset = seg->next_offset();
+    const std::uint64_t covered_position = seg->size_bytes();
+    if (Status synced = seg->sync(); !synced.ok()) {
+        fail("fdatasync failed: " + synced.error().message());
+        return synced;
+    }
+    unsynced_ = false;
+    const std::scoped_lock lock(mu_);
+    if (config_.durability == Durability::fsync) {
+        high_watermark_ = covered_offset;
+        active_visible_position_ = covered_position;
+    }
+    return {};
+}
+
+bool PartitionLog::has_unsynced_data() const {
+    return unsynced_;
+}
+
+Status PartitionLog::roll_if_due() {
+    RIVET_TRY(check_healthy());
+    const std::int64_t now_ms = clock_->wall_time_ms();
+    if (active_first_append_ms_ && now_ms - *active_first_append_ms_ >= config_.segment_ms) {
+        return roll(now_ms);
+    }
+    return {};
+}
+
+Result<RetentionResult> PartitionLog::apply_retention(const RetentionPolicy& policy) {
+    RIVET_TRY(check_healthy());
+    RetentionResult result;
+    const std::int64_t now_ms = clock_->wall_time_ms();
+
+    std::vector<std::shared_ptr<Segment>> victims;
+    {
+        const std::scoped_lock lock(mu_);
+        std::uint64_t total = 0;
+        for (const auto& seg : segments_) {
+            total += seg->size_bytes();
+        }
+        // Only sealed segments are candidates; stop at the first one that must
+        // be kept so the log stays a contiguous suffix.
+        while (segments_.size() > 1) {
+            const std::shared_ptr<Segment>& oldest = segments_.front();
+            const auto newest_record = oldest->max_timestamp_ms();
+            const bool expired = policy.retention_ms && newest_record
+                                 && *newest_record < now_ms - *policy.retention_ms;
+            const bool oversized =
+                policy.retention_bytes && total - oldest->size_bytes() >= *policy.retention_bytes;
+            if (!expired && !oversized) {
+                break;
+            }
+            total -= oldest->size_bytes();
+            victims.push_back(oldest);
+            segments_.erase(segments_.begin());
+        }
+        // Advance the log start before any file is removed, so no new read can
+        // resolve a segment that is about to disappear.
+        log_start_offset_ = segments_.front()->base_offset();
+        result.log_start_offset = log_start_offset_;
+    }
+
+    for (const auto& seg : victims) {
+        result.bytes_removed += seg->size_bytes();
+        ++result.segments_removed;
+        if (Status removed = seg->remove_files(); !removed.ok()) {
+            result.errors.push_back(removed.error().to_string());
+        }
+    }
+    return result;
+}
+
+Result<FetchResult> PartitionLog::read(std::uint64_t offset, std::uint32_t max_bytes) const {
+    std::shared_ptr<Segment> seg;
+    std::uint64_t end_position = std::numeric_limits<std::uint64_t>::max();
+    FetchResult out;
+    {
+        const std::scoped_lock lock(mu_);
+        if (state_ == PartitionState::failed) {
+            return unavailable(failure_reason_);
+        }
+        out.offsets = PartitionOffsets{log_start_offset_, high_watermark_, log_end_offset_};
+        if (offset < log_start_offset_ || offset > high_watermark_) {
+            return make_error(ErrorCode::offset_out_of_range,
+                              "offset {} is outside [{}, {}] (log start, high watermark)", offset,
+                              log_start_offset_, high_watermark_);
+        }
+        if (offset == high_watermark_) {
+            out.next_offset = offset;
+            return out;
+        }
+        // Last segment whose base offset is <= offset.
+        const auto it = std::upper_bound(segments_.begin(), segments_.end(), offset,
+                                         [](std::uint64_t o, const std::shared_ptr<Segment>& s) {
+                                             return o < s->base_offset();
+                                         });
+        RIVET_ASSERT(it != segments_.begin(), "offset at or above log start has a segment");
+        seg = *std::prev(it);
+        if (seg == segments_.back()) {
+            end_position = active_visible_position_;
+        }
+    }
+    Result<SegmentRead> slice = seg->read(offset, max_bytes, end_position);
+    if (!slice.ok()) {
+        if (slice.code() == ErrorCode::corrupt_data) {
+            fail("read found corruption: " + slice.error().message());
+        }
+        return std::move(slice).error();
+    }
+    out.next_offset = slice->next_offset;
+    out.data = std::move(slice->data);
+    return out;
+}
+
+Result<std::optional<std::uint64_t>> PartitionLog::offset_for_timestamp(
+    std::int64_t timestamp_ms) const {
+    std::vector<std::shared_ptr<Segment>> segments;
+    std::uint64_t active_limit = 0;
+    std::uint64_t log_start = 0;
+    {
+        const std::scoped_lock lock(mu_);
+        if (state_ == PartitionState::failed) {
+            return unavailable(failure_reason_);
+        }
+        segments = segments_;
+        active_limit = active_visible_position_;
+        log_start = log_start_offset_;
+    }
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const auto& seg = segments[i];
+        const bool is_active = i + 1 == segments.size();
+        if (!is_active) {
+            const auto newest = seg->max_timestamp_ms();
+            if (newest && *newest < timestamp_ms) {
+                continue;  // every record in this segment is older
+            }
+        }
+        RIVET_ASSIGN_OR_RETURN(
+            const auto found,
+            seg->offset_for_timestamp(
+                timestamp_ms,
+                is_active ? active_limit : std::numeric_limits<std::uint64_t>::max()));
+        if (found) {
+            return std::optional<std::uint64_t>(std::max(*found, log_start));
+        }
+    }
+    return std::optional<std::uint64_t>();
+}
+
+PartitionOffsets PartitionLog::offsets() const {
+    const std::scoped_lock lock(mu_);
+    return PartitionOffsets{log_start_offset_, high_watermark_, log_end_offset_};
+}
+
+PartitionState PartitionLog::state() const {
+    const std::scoped_lock lock(mu_);
+    return state_;
+}
+
+std::string PartitionLog::failure_reason() const {
+    const std::scoped_lock lock(mu_);
+    return failure_reason_;
+}
+
+std::uint64_t PartitionLog::size_bytes() const {
+    const std::scoped_lock lock(mu_);
+    std::uint64_t total = 0;
+    for (const auto& seg : segments_) {
+        total += seg->size_bytes();
+    }
+    return total;
+}
+
+std::size_t PartitionLog::segment_count() const {
+    const std::scoped_lock lock(mu_);
+    return segments_.size();
+}
+
+}  // namespace rivet::storage
