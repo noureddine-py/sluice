@@ -57,6 +57,9 @@ struct RetentionPolicy {
     // Remove the oldest sealed segments while the partition would stay at or
     // above this many bytes without them.
     std::optional<std::uint64_t> retention_bytes{};
+    // Remove sealed segments whose records all lie below this offset. Used to
+    // discard metadata-log segments already covered by a snapshot.
+    std::optional<std::uint64_t> remove_before_offset{};
 };
 
 struct PartitionOffsets {

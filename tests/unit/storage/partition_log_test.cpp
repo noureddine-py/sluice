@@ -324,6 +324,25 @@ TEST_F(PartitionLogTest, RetentionKeepsSegmentsWithRecentRecords) {
     EXPECT_EQ(log->offsets().log_start_offset, 0U);
 }
 
+TEST_F(PartitionLogTest, RetentionBelowOffsetRemovesOnlyFullyCoveredSegments) {
+    auto log = open();
+    for (int i = 0; i < 30; ++i) {
+        append(*log, 10);
+        ASSERT_TRUE(log->sync().ok());
+    }
+    ASSERT_GT(log->segment_count(), 3U);
+    const auto r = log->apply_retention(RetentionPolicy{.remove_before_offset = 125});
+    ASSERT_TRUE(r.ok());
+    const std::uint64_t start = log->offsets().log_start_offset;
+    EXPECT_GT(start, 0U);
+    EXPECT_LE(start, 125U) << "the segment containing offset 125 is kept";
+    EXPECT_TRUE(log->read(125, 100).ok());
+
+    const auto all = log->apply_retention(RetentionPolicy{.remove_before_offset = 1'000'000});
+    ASSERT_TRUE(all.ok());
+    EXPECT_EQ(log->segment_count(), 1U) << "the active segment is never removed";
+}
+
 TEST_F(PartitionLogTest, ReaderPinnedBeforeRetentionStillReadsRemovedSegment) {
     auto log = open();
     for (int i = 0; i < 20; ++i) {

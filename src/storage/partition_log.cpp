@@ -304,7 +304,9 @@ Result<RetentionResult> PartitionLog::apply_retention(const RetentionPolicy& pol
                                  && *newest_record < now_ms - *policy.retention_ms;
             const bool oversized =
                 policy.retention_bytes && total - oldest->size_bytes() >= *policy.retention_bytes;
-            if (!expired && !oversized) {
+            const bool superseded = policy.remove_before_offset
+                                    && oldest->next_offset() <= *policy.remove_before_offset;
+            if (!expired && !oversized && !superseded) {
                 break;
             }
             total -= oldest->size_bytes();
