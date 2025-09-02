@@ -31,5 +31,6 @@ rivet_add_gtest(rivet_storage_test
 rivet_add_gtest(rivet_catalog_test
   LABEL unit
   SOURCES
+    catalog/catalog_test.cpp
     catalog/metadata_codec_test.cpp
   LIBS rivet_catalog rivet_test_support)
