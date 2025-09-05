@@ -34,3 +34,9 @@ rivet_add_gtest(rivet_catalog_test
     catalog/catalog_test.cpp
     catalog/metadata_codec_test.cpp
   LIBS rivet_catalog rivet_test_support)
+
+rivet_add_gtest(rivet_protocol_test
+  LABEL unit
+  SOURCES
+    protocol/frame_test.cpp
+  LIBS rivet_protocol)
