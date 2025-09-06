@@ -8,45 +8,18 @@
 #include <gtest/gtest.h>
 
 #include "base/bytes.hpp"
+#include "frame_builders.hpp"
 
 namespace rivet::protocol {
 namespace {
 
+using test::encode_raw_header;
+using test::hex;
+
 constexpr std::uint32_t kU32Max = std::numeric_limits<std::uint32_t>::max();
-
-// Fields of a header as raw wire values, so tests can build headers the
-// encoder would refuse to produce.
-struct RawHeader {
-    ByteSpan magic = kFrameMagic;
-    std::uint16_t version = kFrameVersion;
-    std::uint16_t type = 1;
-    std::uint32_t flags = 0;
-    std::uint32_t payload_size = 0;
-    std::uint64_t correlation_id = 1;
-};
-
-Bytes encode_raw(const RawHeader& h) {
-    Bytes out;
-    ByteWriter w(out);
-    w.bytes(h.magic);
-    w.u16(h.version);
-    w.u16(h.type);
-    w.u32(h.flags);
-    w.u32(h.payload_size);
-    w.u64(h.correlation_id);
-    return out;
-}
 
 Result<FrameHeader> decode(const Bytes& bytes, std::uint32_t limit = kMaxPayloadSize) {
     return decode_frame_header(ByteSpan(bytes).first<kFrameHeaderSize>(), limit);
-}
-
-Bytes hex(std::initializer_list<unsigned> values) {
-    Bytes out;
-    for (const unsigned v : values) {
-        out.push_back(static_cast<std::byte>(v));
-    }
-    return out;
 }
 
 Bytes encode_header(const FrameHeader& header) {
@@ -125,7 +98,7 @@ TEST(EncodeFrame, AcceptsExactlyTheHardMaximumAndRejectsOneMore) {
 }
 
 TEST(DecodeFrameHeader, RejectsBadMagicWithProtocolError) {
-    const Result<FrameHeader> decoded = decode(encode_raw({.magic = as_bytes("RIVX")}));
+    const Result<FrameHeader> decoded = decode(encode_raw_header({.magic = as_bytes("RIVX")}));
     ASSERT_FALSE(decoded.ok());
     EXPECT_EQ(decoded.code(), ErrorCode::protocol_error);
     EXPECT_NE(decoded.error().message().find("got 52 49 56 58"), std::string::npos);
@@ -134,16 +107,16 @@ TEST(DecodeFrameHeader, RejectsBadMagicWithProtocolError) {
 TEST(DecodeFrameHeader, RejectsUnsupportedVersions) {
     for (const std::uint16_t version :
          {std::uint16_t{0}, std::uint16_t{2}, std::uint16_t{0xFFFF}}) {
-        const Result<FrameHeader> decoded = decode(encode_raw({.version = version}));
+        const Result<FrameHeader> decoded = decode(encode_raw_header({.version = version}));
         ASSERT_FALSE(decoded.ok()) << version;
         EXPECT_EQ(decoded.code(), ErrorCode::unsupported_version) << version;
     }
 }
 
 TEST(DecodeFrameHeader, RejectsEveryReservedFlagBit) {
-    ASSERT_TRUE(decode(encode_raw({.flags = FrameFlags::kResponseBit})).ok());
+    ASSERT_TRUE(decode(encode_raw_header({.flags = FrameFlags::kResponseBit})).ok());
     for (unsigned bit = 1; bit < 32; ++bit) {
-        const Result<FrameHeader> decoded = decode(encode_raw({.flags = 1U << bit}));
+        const Result<FrameHeader> decoded = decode(encode_raw_header({.flags = 1U << bit}));
         ASSERT_FALSE(decoded.ok()) << bit;
         EXPECT_EQ(decoded.code(), ErrorCode::protocol_error) << bit;
     }
@@ -151,34 +124,36 @@ TEST(DecodeFrameHeader, RejectsEveryReservedFlagBit) {
 
 TEST(DecodeFrameHeader, ReportsTheFirstFailureInContractOrder) {
     // magic, then version, then flags, then payload size.
-    EXPECT_EQ(decode(encode_raw({.magic = as_bytes("HTTP"),
-                                 .version = 9,
-                                 .flags = 0x80000000U,
-                                 .payload_size = kU32Max}))
+    EXPECT_EQ(decode(encode_raw_header({.magic = as_bytes("HTTP"),
+                                        .version = 9,
+                                        .flags = 0x80000000U,
+                                        .payload_size = kU32Max}))
                   .code(),
               ErrorCode::protocol_error);
     EXPECT_EQ(
-        decode(encode_raw({.version = 9, .flags = 0x80000000U, .payload_size = kU32Max})).code(),
+        decode(encode_raw_header({.version = 9, .flags = 0x80000000U, .payload_size = kU32Max}))
+            .code(),
         ErrorCode::unsupported_version);
     const Result<FrameHeader> bad_flags =
-        decode(encode_raw({.flags = 0x80000000U, .payload_size = kU32Max}));
+        decode(encode_raw_header({.flags = 0x80000000U, .payload_size = kU32Max}));
     EXPECT_EQ(bad_flags.code(), ErrorCode::protocol_error);
     EXPECT_NE(bad_flags.error().message().find("flag"), std::string::npos);
 }
 
 TEST(DecodeFrameHeader, EnforcesTheReceiverLimitExactly) {
     constexpr std::uint32_t kLimit = 1000;
-    ASSERT_TRUE(decode(encode_raw({.payload_size = kLimit}), kLimit).ok());
-    const Result<FrameHeader> over = decode(encode_raw({.payload_size = kLimit + 1}), kLimit);
+    ASSERT_TRUE(decode(encode_raw_header({.payload_size = kLimit}), kLimit).ok());
+    const Result<FrameHeader> over =
+        decode(encode_raw_header({.payload_size = kLimit + 1}), kLimit);
     ASSERT_FALSE(over.ok());
     EXPECT_EQ(over.code(), ErrorCode::resource_exhausted);
     EXPECT_NE(over.error().message().find("limit of 1000 bytes"), std::string::npos);
 }
 
 TEST(DecodeFrameHeader, HardMaximumAppliesWhateverLimitTheCallerPasses) {
-    ASSERT_TRUE(decode(encode_raw({.payload_size = kMaxPayloadSize}), kU32Max).ok());
+    ASSERT_TRUE(decode(encode_raw_header({.payload_size = kMaxPayloadSize}), kU32Max).ok());
     for (const std::uint32_t declared : {kMaxPayloadSize + 1, kU32Max}) {
-        EXPECT_EQ(decode(encode_raw({.payload_size = declared}), kU32Max).code(),
+        EXPECT_EQ(decode(encode_raw_header({.payload_size = declared}), kU32Max).code(),
                   ErrorCode::resource_exhausted)
             << declared;
     }
@@ -186,7 +161,7 @@ TEST(DecodeFrameHeader, HardMaximumAppliesWhateverLimitTheCallerPasses) {
 
 TEST(DecodeFrameHeader, PassesUnknownMessageTypesThrough) {
     for (const std::uint16_t type : {std::uint16_t{0}, std::uint16_t{4}, std::uint16_t{0xFFFF}}) {
-        const Result<FrameHeader> decoded = decode(encode_raw({.type = type}));
+        const Result<FrameHeader> decoded = decode(encode_raw_header({.type = type}));
         ASSERT_TRUE(decoded.ok()) << type;
         EXPECT_EQ(static_cast<std::uint16_t>(decoded->type), type);
         EXPECT_EQ(to_string(decoded->type), "unknown");
@@ -203,7 +178,7 @@ TEST(ValidateFrameHeaderPrefix, FailsOnTheFirstByteThatCannotStartAHeader) {
     EXPECT_NE(http.error().message().find("got 47"), std::string::npos);
     EXPECT_EQ(validate_frame_header_prefix(as_bytes("RIVX")).code(), ErrorCode::protocol_error);
 
-    const Bytes header = encode_raw({.version = 2});
+    const Bytes header = encode_raw_header({.version = 2});
     // One version byte is not enough to judge the version.
     EXPECT_TRUE(validate_frame_header_prefix(ByteSpan(header).first(5)).ok());
     EXPECT_EQ(validate_frame_header_prefix(ByteSpan(header).first(6)).code(),
