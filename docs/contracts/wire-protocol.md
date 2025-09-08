@@ -125,6 +125,9 @@ payload  00 00  00 00  01 00  00 00 00 01  40 00 00 00
          ok     msg="" version max_payload max_in_flight=64
 ```
 
+Both examples are checked byte for byte in
+`tests/unit/protocol/hello_test.cpp`.
+
 ## 5. Limits
 
 | Limit | Value |
