@@ -225,8 +225,16 @@ report not ready.
 * The server verifies every batch checksum before sending it. A mismatch fails
   the fetch with `corrupt_data`, marks the partition `failed`, and is counted.
 * A response always contains at least one whole batch if one is available at the
-  start offset, even if that batch exceeds the byte budget, provided it is within
-  the server's maximum frame size; otherwise the budget is respected exactly.
+  start offset, even if that batch exceeds the request's byte budget, so a
+  consumer can never be stuck behind a batch larger than its budget. Every
+  response still fits the payload limit the client advertised in Hello
+  (`wire-protocol.md` section 5). If the first batch alone cannot fit that
+  limit, the fetch fails with `record_too_large`, naming the batch size; the
+  client must raise its receive limit. Topic `max_batch_bytes` defaults (4 MiB)
+  sit well below the SDK's default receive limit (16 MiB), so this arises only
+  from deliberate misconfiguration.
+* Otherwise the byte budget is respected exactly: batches are added while the
+  total stays within it.
 
 ## 12. Consumer groups
 
