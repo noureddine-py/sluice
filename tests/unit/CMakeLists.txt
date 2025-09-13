@@ -43,3 +43,9 @@ rivet_add_gtest(rivet_protocol_test
     protocol/frame_test.cpp
     protocol/hello_test.cpp
   LIBS rivet_protocol)
+
+rivet_add_gtest(rivet_consumer_test
+  LABEL unit
+  SOURCES
+    consumer/group_coordinator_test.cpp
+  LIBS rivet_consumer rivet_test_support)
