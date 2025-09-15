@@ -312,7 +312,8 @@ class PosixFileSystem final : public FileSystem {
         // Record the holder for diagnostics only; correctness rests on flock.
         const std::string pid = std::to_string(::getpid()) + "\n";
         if (::ftruncate(fd.get(), 0) == 0) {
-            (void)::pwrite(fd.get(), pid.data(), pid.size(), 0);
+            // A failed write only loses the diagnostic; the lock is held either way.
+            [[maybe_unused]] const ssize_t written = ::pwrite(fd.get(), pid.data(), pid.size(), 0);
         }
         return std::unique_ptr<FileLock>(std::make_unique<PosixFileLock>(std::move(fd)));
     }

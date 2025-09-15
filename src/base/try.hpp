@@ -27,12 +27,16 @@
 #define RIVET_ASSIGN_OR_RETURN(lhs, expr) \
     RIVET_ASSIGN_OR_RETURN_IMPL(RIVET_CONCAT(rivet_aor_, __LINE__), lhs, expr)
 
+// `lhs` cannot be parenthesised because it may be a declaration
+// (`const auto x`); `tmp` is always a plain identifier generated above.
+// NOLINTBEGIN(bugprone-macro-parentheses)
 #define RIVET_ASSIGN_OR_RETURN_IMPL(tmp, lhs, expr) \
     auto tmp = (expr);                              \
     if (!tmp.ok()) {                                \
         return std::move(tmp).error();              \
     }                                               \
     lhs = std::move(tmp).value()
+// NOLINTEND(bugprone-macro-parentheses)
 
 namespace rivet {
 
@@ -43,7 +47,7 @@ template <typename... Args>
 }
 
 // Prefixes context to an error while keeping its code.
-[[nodiscard]] inline Error with_context(Error error, std::string_view context) {
+[[nodiscard]] inline Error with_context(const Error& error, std::string_view context) {
     std::string message{context};
     if (!error.message().empty()) {
         message += ": ";

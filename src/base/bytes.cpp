@@ -46,14 +46,14 @@ std::size_t ByteWriter::reserve(std::size_t n) {
 }
 
 void ByteWriter::patch_u32(std::size_t position, std::uint32_t v) {
-    RIVET_ASSERT(position <= out_->size() && out_->size() - position >= 4,
-                 "patch_u32 outside written range");
+    const bool in_range = position <= out_->size() && out_->size() - position >= 4;
+    RIVET_ASSERT(in_range, "patch_u32 outside written range");
     store_u32le(out_->data() + position, v);
 }
 
 void ByteWriter::patch_u64(std::size_t position, std::uint64_t v) {
-    RIVET_ASSERT(position <= out_->size() && out_->size() - position >= 8,
-                 "patch_u64 outside written range");
+    const bool in_range = position <= out_->size() && out_->size() - position >= 8;
+    RIVET_ASSERT(in_range, "patch_u64 outside written range");
     store_u64le(out_->data() + position, v);
 }
 

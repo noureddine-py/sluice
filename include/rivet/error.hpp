@@ -159,7 +159,13 @@ class [[nodiscard]] Result {
     }
 
     [[nodiscard]] ErrorCode code() const noexcept {
-        return ok() ? ErrorCode::ok : std::get_if<1>(&storage_)->code();
+        // A variant left valueless by a throwing move holds neither alternative;
+        // report it as internal rather than dereferencing nothing.
+        const Error* error = std::get_if<1>(&storage_);
+        if (error != nullptr) {
+            return error->code();
+        }
+        return ok() ? ErrorCode::ok : ErrorCode::internal;
     }
 
   private:
@@ -169,7 +175,7 @@ class [[nodiscard]] Result {
         }
     }
     void require_error() const {
-        if (ok()) {
+        if (storage_.index() != 1) {
             detail::throw_bad_result_access("Result::error() called on a value");
         }
     }
@@ -189,19 +195,21 @@ class [[nodiscard]] Result<void> {
     explicit operator bool() const noexcept { return ok(); }
 
     [[nodiscard]] const Error& error() const& {
-        if (ok()) {
+        if (!error_.has_value()) {
             detail::throw_bad_result_access("Status::error() called on success");
         }
         return *error_;
     }
     [[nodiscard]] Error error() && {
-        if (ok()) {
+        if (!error_.has_value()) {
             detail::throw_bad_result_access("Status::error() called on success");
         }
         return std::move(*error_);
     }
 
-    [[nodiscard]] ErrorCode code() const noexcept { return ok() ? ErrorCode::ok : error_->code(); }
+    [[nodiscard]] ErrorCode code() const noexcept {
+        return error_.has_value() ? error_->code() : ErrorCode::ok;
+    }
 
   private:
     std::optional<Error> error_;
