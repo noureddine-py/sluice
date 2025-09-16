@@ -49,3 +49,9 @@ rivet_add_gtest(rivet_consumer_test
   SOURCES
     consumer/group_coordinator_test.cpp
   LIBS rivet_consumer rivet_test_support)
+
+rivet_add_gtest(rivet_fault_injection_test
+  LABEL unit
+  SOURCES
+    io/fault_injection_file_system_test.cpp
+  LIBS rivet_io rivet_test_support)
