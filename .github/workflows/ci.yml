@@ -1,0 +1,211 @@
+# Builds and tests every supported configuration on each push to main and
+# each pull request. The commands are the ones docs/development/building.md
+# documents; every job can be reproduced locally with them.
+#
+# Third-party actions are pinned to full commit SHAs (tag in the trailing
+# comment). Tools come from PyPI at the exact versions below; C++
+# dependencies come only from the URL + SHA-256 pins in
+# cmake/RivetDependencies.cmake.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # head_ref is set only for pull requests, so a new push to a PR cancels the
+  # superseded run while every push to main keeps its own result.
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash  # -eo pipefail
+
+env:
+  PYTHON_VERSION: "3.12"
+  CMAKE_VERSION: "3.28.3"
+  NINJA_VERSION: "1.13.2"
+  CLANG_FORMAT_VERSION: "18.1.8"
+  CLANG_TIDY_VERSION: "18.1.8"
+  GCOVR_VERSION: "8.8"
+  CLOC_VERSION: "2.12"
+  CLOC_SHA256: "621592d34f835ef178115a1643f15ebc8e73ec1d47b5484c46376fc15b78f03e"
+  # Diagnostics only; sanitizer failure behaviour is set by the presets.
+  UBSAN_OPTIONS: print_stacktrace=1
+  TSAN_OPTIONS: second_deadlock_stack=1
+
+jobs:
+  format:
+    name: format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install clang-format
+        run: python -m pip install --disable-pip-version-check "clang-format==${CLANG_FORMAT_VERSION}"
+      - name: Check formatting
+        run: tools/format.sh --check
+
+  build-test:
+    name: ${{ matrix.preset }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # gcc: GCC 13 debug; clang: Clang 18 debug; release: RelWithDebInfo;
+        # asan: ASan+UBSan; tsan: TSan. Presets that do not name a compiler
+        # use $CXX, set to GCC so the choice does not depend on the image.
+        preset: [gcc, clang, release, asan, tsan]
+    env:
+      PRESET: ${{ matrix.preset }}
+      CXX: g++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CMake and Ninja
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "cmake==${CMAKE_VERSION}" "ninja==${NINJA_VERSION}"
+          cmake --version
+          ninja --version
+      - name: Check compiler
+        run: |
+          if [[ "$PRESET" == clang ]]; then
+            version="$(clang++ --version)" expected="clang version 18."
+          else
+            version="$(g++ --version)" expected=" 13."
+          fi
+          echo "$version"
+          [[ "$version" == *"$expected"* ]]
+      - name: Restrict mmap randomisation for ThreadSanitizer
+        if: matrix.preset == 'tsan'
+        # The ubuntu-24.04 kernel randomises mmap with more entropy than the
+        # GCC 13 TSan runtime's shadow-memory layout allows; test binaries
+        # then abort with "unexpected memory mapping" before main().
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Configure
+        run: cmake --preset "$PRESET"
+      - name: Build
+        run: cmake --build --preset "$PRESET"
+      - name: Test
+        run: ctest --preset "$PRESET"
+
+  clang-tidy:
+    name: clang-tidy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CMake, Ninja and clang-tidy
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "cmake==${CMAKE_VERSION}" "ninja==${NINJA_VERSION}" "clang-tidy==${CLANG_TIDY_VERSION}"
+      - name: Configure (compile database only)
+        run: cmake --preset clang
+      - name: Run clang-tidy
+        run: tools/tidy.sh -p build/clang
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CMake, Ninja and gcovr
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "cmake==${CMAKE_VERSION}" "ninja==${NINJA_VERSION}" "gcovr==${GCOVR_VERSION}"
+      - name: Configure
+        run: cmake --preset coverage
+      - name: Build
+        run: cmake --build --preset coverage
+      - name: Test
+        run: ctest --preset coverage
+      - name: Report (no threshold)
+        run: |
+          tools/coverage.sh build/coverage build/coverage/report
+          {
+            echo '### Coverage of first-party runtime code (include/, src/, apps/)'
+            echo 'Reported only; no threshold is enforced.'
+            echo '```'
+            cat build/coverage/report/coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-report
+          path: build/coverage/report
+          if-no-files-found: error
+          retention-days: 14
+
+  audit:
+    name: source and history audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the history section needs every commit
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CMake, Ninja and cloc
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "cmake==${CMAKE_VERSION}" "ninja==${NINJA_VERSION}"
+          cloc="$RUNNER_TEMP/cloc-${CLOC_VERSION}.pl"
+          curl -fsSLo "$cloc" \
+            "https://github.com/AlDanial/cloc/releases/download/v${CLOC_VERSION}/cloc-${CLOC_VERSION}.pl"
+          echo "${CLOC_SHA256}  $cloc" | sha256sum -c -
+          chmod +x "$cloc"
+          echo "CLOC=$cloc" >> "$GITHUB_ENV"
+      - name: Test the audit tool
+        run: python -m unittest discover -s tools/audit -v
+      - name: Configure (compile database only)
+        run: cmake --preset dev
+      - name: Audit
+        run: |
+          args=(--compile-commands build/dev/compile_commands.json)
+          python tools/audit/rivet_audit.py "${args[@]}" | tee audit.txt
+          python tools/audit/rivet_audit.py "${args[@]}" --json > audit.json
+          {
+            echo '### Source and history audit'
+            echo '```'
+            cat audit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: audit
+          path: |
+            audit.txt
+            audit.json
+          if-no-files-found: error
+          retention-days: 30
