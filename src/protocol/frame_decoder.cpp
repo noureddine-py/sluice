@@ -47,7 +47,7 @@ Result<std::optional<Frame>> FrameDecoder::next(ByteSpan& input) {
     const std::size_t missing = std::size_t{header_->payload_size} - payload_.size();
     const std::size_t n = std::min(input.size(), missing);
     if (n > 0) {
-        reserve_payload(n);
+        reserve_payload(n, header_->payload_size);
         const ByteSpan chunk = input.first(n);
         payload_.insert(payload_.end(), chunk.begin(), chunk.end());
         input = input.subspan(n);
@@ -73,13 +73,12 @@ Error FrameDecoder::poison(Error error) {
 
 // Grows geometrically, so copying stays amortised linear, but never past the
 // declared size. Capacity therefore stays within twice the bytes received.
-void FrameDecoder::reserve_payload(std::size_t additional) {
+void FrameDecoder::reserve_payload(std::size_t additional, std::size_t declared) {
     // Both terms are bounded by the declared size, itself at most kMaxPayloadSize.
     const std::size_t needed = payload_.size() + additional;
     if (needed <= payload_.capacity()) {
         return;
     }
-    const std::size_t declared = header_->payload_size;
     payload_.reserve(std::min(declared, std::max(needed, 2 * payload_.capacity())));
 }
 

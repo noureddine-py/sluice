@@ -13,13 +13,15 @@ void OffsetIndex::on_batch(std::uint64_t batch_base_offset, std::uint32_t positi
     RIVET_ASSERT(
         batch_base_offset >= base_offset_ && batch_base_offset - base_offset_ <= 0xFFFFFFFFULL,
         "batch offset outside the segment's relative range");
-    max_timestamp_ms_ = max_timestamp_ms_ ? std::max(*max_timestamp_ms_, batch_max_timestamp_ms)
-                                          : batch_max_timestamp_ms;
+    const std::int64_t running = max_timestamp_ms_.has_value()
+                                     ? std::max(*max_timestamp_ms_, batch_max_timestamp_ms)
+                                     : batch_max_timestamp_ms;
+    max_timestamp_ms_ = running;
     if (entries_.empty() || bytes_since_entry_ >= interval_bytes_) {
         entries_.push_back(IndexEntry{
             .relative_offset = static_cast<std::uint32_t>(batch_base_offset - base_offset_),
             .position = position,
-            .max_timestamp_ms = *max_timestamp_ms_,
+            .max_timestamp_ms = running,
         });
         bytes_since_entry_ = 0;
     }

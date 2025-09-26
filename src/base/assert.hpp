@@ -10,9 +10,12 @@ namespace rivet::detail {
                                    int line) noexcept;
 }  // namespace rivet::detail
 
+// Written as if/else rather than `if (!(cond))` so that compound conditions do
+// not trip readability-simplify-boolean-expr at every call site.
 #define RIVET_ASSERT(cond, message)                                                  \
     do {                                                                             \
-        if (!(cond)) [[unlikely]] {                                                  \
+        if ((cond)) [[likely]] {                                                     \
+        } else {                                                                     \
             ::rivet::detail::assertion_failed(#cond, (message), __FILE__, __LINE__); \
         }                                                                            \
     } while (false)

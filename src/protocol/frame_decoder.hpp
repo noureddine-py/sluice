@@ -76,7 +76,7 @@ class FrameDecoder {
 
   private:
     [[nodiscard]] Error poison(Error error);
-    void reserve_payload(std::size_t additional);
+    void reserve_payload(std::size_t additional, std::size_t declared);
 
     std::uint32_t max_payload_size_;
     std::array<std::byte, kFrameHeaderSize> header_bytes_{};

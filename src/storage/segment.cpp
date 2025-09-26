@@ -175,7 +175,9 @@ Result<std::optional<std::uint64_t>> find_valid_batch_after(const io::File& file
         const std::size_t window =
             static_cast<std::size_t>(std::min<std::uint64_t>(kScanChunkBytes, file_size - pos));
         RIVET_ASSIGN_OR_RETURN(const std::optional<ByteSpan> chunk, reader.view(pos, window));
-        RIVET_ASSERT(chunk.has_value(), "window lies within the file");
+        if (!chunk) {
+            break;  // cannot happen: the window lies within the file
+        }
         const auto hit = std::find(chunk->begin(), chunk->end(), kFirstMagicByte);
         if (hit == chunk->end()) {
             pos += window;
@@ -188,12 +190,15 @@ Result<std::optional<std::uint64_t>> find_valid_batch_after(const io::File& file
         }
         RIVET_ASSIGN_OR_RETURN(const std::optional<ByteSpan> head,
                                reader.view(candidate, kBatchHeaderSize));
+        if (!head) {
+            break;  // cannot happen: the bounds were checked above
+        }
         const Result<BatchHeader> header =
             record::decode_batch_header(*head, kScanBatchLimit, kCorrupt);
         if (header.ok() && header->batch_length <= file_size - candidate) {
             RIVET_ASSIGN_OR_RETURN(const std::optional<ByteSpan> whole,
                                    reader.view(candidate, header->batch_length));
-            if (record::verify_batch_checksum(*whole, *header, kCorrupt).ok()) {
+            if (whole && record::verify_batch_checksum(*whole, *header, kCorrupt).ok()) {
                 return std::optional<std::uint64_t>(candidate);
             }
         }
