@@ -120,6 +120,12 @@ class [[nodiscard]] Result {
     // NOLINTNEXTLINE(google-explicit-constructor)
     Result(Error error) : storage_(std::in_place_index<1>, std::move(error)) {}
 
+    // A default-constructed Result is an `internal` error, never a value. It
+    // exists for frameworks that default-construct results, such as Asio's
+    // co_spawn on its exception path; code should always construct a value or
+    // an error explicitly.
+    Result() : storage_(std::in_place_index<1>, Error(ErrorCode::internal, "result not set")) {}
+
     [[nodiscard]] bool ok() const noexcept { return storage_.index() == 0; }
     explicit operator bool() const noexcept { return ok(); }
 

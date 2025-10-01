@@ -52,6 +52,13 @@ TEST(Result, WrongAccessThrowsLogicError) {
     EXPECT_THROW((void)ok.error(), BadResultAccess);
 }
 
+TEST(Result, DefaultConstructedIsAnInternalError) {
+    const Result<std::string> r;
+    ASSERT_FALSE(r.ok());
+    EXPECT_EQ(r.code(), ErrorCode::internal);
+    EXPECT_THROW((void)r.value(), BadResultAccess);
+}
+
 TEST(Result, SupportsMoveOnlyValues) {
     Result<std::unique_ptr<int>> r = std::make_unique<int>(5);
     ASSERT_TRUE(r.ok());
