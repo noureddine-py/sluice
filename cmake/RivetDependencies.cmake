@@ -18,6 +18,14 @@ add_library(rivet_dep_asio INTERFACE)
 target_include_directories(rivet_dep_asio SYSTEM INTERFACE "${asio_SOURCE_DIR}/asio/include")
 target_compile_definitions(rivet_dep_asio INTERFACE ASIO_STANDALONE ASIO_NO_DEPRECATED)
 target_link_libraries(rivet_dep_asio INTERFACE Threads::Threads)
+# GCC's -Wnull-dereference runs after inlining, so -isystem cannot hide it: at
+# -O2 it reports a "potential null dereference" inside Asio's strand executor
+# (the shared_ptr to strand_impl of a moved-from executor) in every
+# translation unit that instantiates a strand. The path is unreachable. The
+# suppression is limited to targets that use Asio and to GCC; all other
+# first-party code keeps the warning.
+target_compile_options(rivet_dep_asio INTERFACE
+  $<$<CXX_COMPILER_ID:GNU>:-Wno-null-dereference>)
 
 # GoogleTest. Development-only; built only with the test suite.
 if(RIVET_BUILD_TESTS)

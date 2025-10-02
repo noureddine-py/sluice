@@ -1,0 +1,186 @@
+#include "broker/partition_worker.hpp"
+
+#include <asio/co_spawn.hpp>
+#include <asio/post.hpp>
+#include <asio/redirect_error.hpp>
+#include <asio/use_awaitable.hpp>
+
+#include "base/assert.hpp"
+#include "base/try.hpp"
+
+namespace rivet::broker {
+
+std::shared_ptr<PartitionWorker> PartitionWorker::create(std::unique_ptr<storage::PartitionLog> log,
+                                                         const Executor& pool,
+                                                         const PartitionWorkerOptions& options) {
+    return std::make_shared<PartitionWorker>(Passkey{}, std::move(log), pool, options);
+}
+
+PartitionWorker::PartitionWorker(Passkey, std::unique_ptr<storage::PartitionLog> log,
+                                 const Executor& pool, const PartitionWorkerOptions& options)
+    : log_(std::move(log)),
+      pool_(pool),
+      strand_(asio::make_strand(pool)),
+      options_(options),
+      sync_signal_(strand_, asio::steady_timer::time_point::max()),
+      background_timer_(strand_) {}
+
+Error PartitionWorker::closed_error() const {
+    return make_error(close_reason_, "partition {} is closed",
+                      log_->directory().filename().string());
+}
+
+asio::awaitable<Result<AppendAck>> PartitionWorker::submit_append(Bytes batch,
+                                                                  record::BatchHeader header) {
+    auto self = shared_from_this();
+    const std::size_t size = batch.size();
+    // Admission: both counters are raised first and released by the guard on
+    // every path, so concurrent submitters can never jointly exceed a limit
+    // and a rejected append never leaves the counters skewed.
+    struct Admission {
+        PartitionWorker* worker;
+        std::size_t bytes;
+        ~Admission() {
+            worker->pending_appends_.fetch_sub(1);
+            worker->pending_bytes_.fetch_sub(bytes);
+        }
+    };
+    const std::size_t appends = pending_appends_.fetch_add(1) + 1;
+    const std::size_t bytes = pending_bytes_.fetch_add(size) + size;
+    const Admission admission{this, size};
+    if (appends > options_.max_pending_appends || bytes > options_.max_pending_bytes) {
+        co_return make_error(ErrorCode::resource_exhausted,
+                             "partition append queue is full ({} appends, {} bytes pending)",
+                             appends - 1, bytes - size);
+    }
+    co_return co_await asio::co_spawn(strand_, append_on_strand(std::move(batch), header),
+                                      asio::use_awaitable);
+}
+
+asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(Bytes batch,
+                                                                     record::BatchHeader header) {
+    auto self = shared_from_this();
+    if (closed_) {
+        co_return closed_error();
+    }
+    Result<storage::AppendResult> appended = log_->append(batch, header);
+    if (!appended.ok()) {
+        co_return std::move(appended).error();
+    }
+    AppendAck ack{.base_offset = appended->base_offset,
+                  .record_count = appended->record_count,
+                  .level = appended->visible ? AckLevel::written : AckLevel::durable};
+    if (appended->visible) {
+        notifier_.notify(log_->offsets().high_watermark);
+        co_return ack;
+    }
+
+    // Every sync that begins after this append covers it.
+    const std::uint64_t needed_epoch = started_sync_epoch_ + 1;
+    if (!sync_scheduled_) {
+        sync_scheduled_ = true;
+        asio::post(strand_, [self] { self->run_sync(); });
+    }
+    while (completed_sync_epoch_ < needed_epoch && !closed_) {
+        asio::error_code ignored;
+        co_await sync_signal_.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+    }
+    if (completed_sync_epoch_ < needed_epoch) {
+        // Closed before the covering sync ran: the batch is written but its
+        // durability is unknown, so it must not be acknowledged.
+        co_return closed_error();
+    }
+    if (failed_sync_epoch_ && needed_epoch >= *failed_sync_epoch_) {
+        co_return make_error(ErrorCode::storage_failure,
+                             "batch at offset {} was written but its sync failed: {}",
+                             ack.base_offset, sync_error_);
+    }
+    co_return ack;
+}
+
+void PartitionWorker::run_sync() {
+    sync_scheduled_ = false;
+    const std::uint64_t epoch = ++started_sync_epoch_;
+    if (!failed_sync_epoch_) {
+        if (Status synced = log_->sync(); !synced.ok()) {
+            failed_sync_epoch_ = epoch;
+            sync_error_ = synced.error().message();
+        }
+    }
+    completed_sync_epoch_ = epoch;
+    sync_signal_.cancel();
+    if (!failed_sync_epoch_) {
+        notifier_.notify(log_->offsets().high_watermark);
+    }
+}
+
+void PartitionWorker::start() {
+    // The loop ends when close() cancels its timer. It does not throw except
+    // on allocation failure, which is not survivable here.
+    asio::co_spawn(strand_, background_loop(), [](const std::exception_ptr& error) {
+        RIVET_ASSERT(error == nullptr, "partition background loop terminated by an exception");
+    });
+}
+
+asio::awaitable<void> PartitionWorker::background_loop() {
+    auto self = shared_from_this();
+    auto next_maintenance = std::chrono::steady_clock::now() + options_.maintenance_interval;
+    while (!closed_) {
+        background_timer_.expires_after(options_.os_buffered_sync_interval);
+        asio::error_code ec;
+        co_await background_timer_.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        if (closed_) {
+            break;
+        }
+        // Background sync bounds the os_buffered loss window; for fsync
+        // topics there is never unsynced data outside a pending append.
+        if (log_->has_unsynced_data() && !sync_scheduled_) {
+            run_sync();
+        }
+        if (std::chrono::steady_clock::now() >= next_maintenance) {
+            (void)co_await run_maintenance();
+            next_maintenance = std::chrono::steady_clock::now() + options_.maintenance_interval;
+        }
+    }
+}
+
+asio::awaitable<MaintenanceReport> PartitionWorker::run_maintenance() {
+    auto self = shared_from_this();
+    co_await asio::post(strand_, asio::use_awaitable);
+    MaintenanceReport report;
+    if (closed_ || log_->state() == storage::PartitionState::failed) {
+        co_return report;
+    }
+    if (Status rolled = log_->roll_if_due(); !rolled.ok()) {
+        report.errors.push_back(rolled.error().to_string());
+    }
+    if (Result<storage::RetentionResult> removed = log_->apply_retention(options_.retention);
+        removed.ok()) {
+        report.segments_removed = removed->segments_removed;
+        report.bytes_removed = removed->bytes_removed;
+        report.errors.insert(report.errors.end(), removed->errors.begin(), removed->errors.end());
+    } else {
+        report.errors.push_back(removed.error().to_string());
+    }
+    co_return report;
+}
+
+void PartitionWorker::set_retention(const storage::RetentionPolicy& retention) {
+    asio::post(strand_,
+               [self = shared_from_this(), retention] { self->options_.retention = retention; });
+}
+
+asio::awaitable<void> PartitionWorker::close(ErrorCode reason) {
+    auto self = shared_from_this();
+    co_await asio::post(strand_, asio::use_awaitable);
+    if (closed_) {
+        co_return;
+    }
+    closed_ = true;
+    close_reason_ = reason;
+    sync_signal_.cancel();
+    background_timer_.cancel();
+    notifier_.notify_all();
+}
+
+}  // namespace rivet::broker

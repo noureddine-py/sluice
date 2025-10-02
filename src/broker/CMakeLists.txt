@@ -1,0 +1,5 @@
+add_library(rivet_broker STATIC
+  data_notifier.cpp
+  partition_worker.cpp)
+target_link_libraries(rivet_broker PUBLIC rivet_catalog rivet_consumer rivet_dep_asio)
+rivet_set_warnings(rivet_broker)

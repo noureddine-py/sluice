@@ -1,0 +1,141 @@
+#pragma once
+
+// Serialised, asynchronous access to one partition log, with group commit.
+//
+// Execution model: every writer operation (append, sync, roll, retention,
+// close) runs on `strand_`, a strand of the broker's blocking-work pool, so
+// the PartitionLog's single-writer rule holds and blocking disk I/O never
+// runs on a network thread. Reads do not need the strand; the broker runs
+// them directly on the pool.
+//
+// Group commit: an fsync-durability append writes its batch and then waits
+// for the next sync. The first append after a sync posts one sync task behind
+// whatever is already queued on the strand, so every append queued before it
+// is covered by a single fdatasync. Waiters are woken through `sync_signal_`,
+// a timer on the strand that is cancelled when a sync completes; all of this
+// state is touched only on the strand.
+//
+// Lifetime: the worker is shared. Coroutines running on it hold a
+// shared_ptr, so close() can return while a read is still finishing on the
+// pool; the log stays valid until the last holder releases it.
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include <asio/awaitable.hpp>
+#include <asio/steady_timer.hpp>
+#include <asio/strand.hpp>
+#include <asio/thread_pool.hpp>
+
+#include <rivet/error.hpp>
+
+#include "broker/data_notifier.hpp"
+#include "storage/partition_log.hpp"
+
+namespace rivet::broker {
+
+enum class AckLevel : std::uint8_t {
+    durable = 0,  // fdatasync covered the batch (delivery.md state 4)
+    written = 1,  // write(2) accepted the batch (state 3)
+};
+
+struct AppendAck {
+    std::uint64_t base_offset = 0;
+    std::uint32_t record_count = 0;
+    AckLevel level = AckLevel::durable;
+};
+
+struct PartitionWorkerOptions {
+    // Appends admitted but not yet completed. Beyond this the partition
+    // answers resource_exhausted instead of queueing without bound.
+    std::size_t max_pending_appends = 1024;
+    std::size_t max_pending_bytes = 128ULL << 20U;
+    // Background sync for os_buffered topics (delivery.md section 4).
+    std::chrono::milliseconds os_buffered_sync_interval{1000};
+    // How often time-based rolling and retention run.
+    std::chrono::milliseconds maintenance_interval{10'000};
+    storage::RetentionPolicy retention;
+};
+
+struct MaintenanceReport {
+    std::size_t segments_removed = 0;
+    std::uint64_t bytes_removed = 0;
+    std::vector<std::string> errors;
+};
+
+class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
+    struct Passkey {
+        explicit Passkey() = default;
+    };
+
+  public:
+    using Executor = asio::thread_pool::executor_type;
+
+    [[nodiscard]] static std::shared_ptr<PartitionWorker> create(
+        std::unique_ptr<storage::PartitionLog> log, const Executor& pool,
+        const PartitionWorkerOptions& options);
+
+    PartitionWorker(Passkey, std::unique_ptr<storage::PartitionLog> log, const Executor& pool,
+                    const PartitionWorkerOptions& options);
+    PartitionWorker(const PartitionWorker&) = delete;
+    PartitionWorker& operator=(const PartitionWorker&) = delete;
+    ~PartitionWorker() = default;
+
+    // Appends a batch that passed record::validate_batch and completes once
+    // the topic's acknowledgement level is reached. Must be awaited through
+    // co_spawn on strand(); submit_append() does that and enforces the pending
+    // limits. Errors: as PartitionLog::append and ::sync, plus the close
+    // reason if the partition closes before the batch is acknowledged.
+    [[nodiscard]] asio::awaitable<Result<AppendAck>> submit_append(Bytes batch,
+                                                                   record::BatchHeader header);
+
+    // Starts the background sync (os_buffered) and maintenance loop.
+    void start();
+
+    // Stops accepting work and fails waiting appends with `reason`
+    // (topic_deleted or unavailable). Idempotent. Completes on the strand.
+    [[nodiscard]] asio::awaitable<void> close(ErrorCode reason);
+
+    // Runs one maintenance pass now (rolling and retention); used by the
+    // periodic loop and by tests.
+    [[nodiscard]] asio::awaitable<MaintenanceReport> run_maintenance();
+
+    [[nodiscard]] const storage::PartitionLog& log() const noexcept { return *log_; }
+    [[nodiscard]] DataNotifier& notifier() noexcept { return notifier_; }
+    [[nodiscard]] Executor pool() const noexcept { return pool_; }
+    [[nodiscard]] std::size_t pending_appends() const noexcept { return pending_appends_.load(); }
+    void set_retention(const storage::RetentionPolicy& retention);
+
+  private:
+    [[nodiscard]] asio::awaitable<Result<AppendAck>> append_on_strand(Bytes batch,
+                                                                      record::BatchHeader header);
+    void run_sync();
+    [[nodiscard]] asio::awaitable<void> background_loop();
+    [[nodiscard]] Error closed_error() const;
+
+    std::unique_ptr<storage::PartitionLog> log_;
+    Executor pool_;
+    asio::strand<Executor> strand_;
+    PartitionWorkerOptions options_;
+    DataNotifier notifier_;
+
+    std::atomic<std::size_t> pending_appends_{0};
+    std::atomic<std::size_t> pending_bytes_{0};
+
+    // Strand-only state.
+    asio::steady_timer sync_signal_;
+    asio::steady_timer background_timer_;
+    bool sync_scheduled_ = false;
+    std::uint64_t started_sync_epoch_ = 0;    // last sync begun
+    std::uint64_t completed_sync_epoch_ = 0;  // last sync finished (ok or failed)
+    std::optional<std::uint64_t> failed_sync_epoch_;
+    std::string sync_error_;
+    bool closed_ = false;
+    ErrorCode close_reason_ = ErrorCode::unavailable;
+};
+
+}  // namespace rivet::broker

@@ -55,3 +55,9 @@ rivet_add_gtest(rivet_fault_injection_test
   SOURCES
     io/fault_injection_file_system_test.cpp
   LIBS rivet_io rivet_test_support)
+
+rivet_add_gtest(rivet_broker_test
+  LABEL unit
+  SOURCES
+    broker/partition_worker_test.cpp
+  LIBS rivet_broker rivet_test_support)
