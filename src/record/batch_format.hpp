@@ -133,8 +133,10 @@ template <typename Header>
 // kBatchHeaderSize bytes of `data` (more may follow). Checks magic, version,
 // attributes, reserved fields, record count, offset overflow and
 // `batch_length <= max_batch_bytes`. Does not verify the checksum. Errors use
-// `error_code` (corrupt_data for storage, protocol_error for the wire) except
-// unsupported versions, which always report unsupported_format.
+// `error_code` (corrupt_data for storage, protocol_error for the wire), except
+// that an unsupported version reports unsupported_format and a length that is
+// within the format's hard cap but above `max_batch_bytes` reports
+// record_too_large.
 [[nodiscard]] Result<BatchHeader> decode_batch_header(ByteSpan data, std::uint32_t max_batch_bytes,
                                                       ErrorCode error_code);
 

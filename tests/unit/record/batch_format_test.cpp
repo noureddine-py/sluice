@@ -170,7 +170,9 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(
         HeaderCase{"magic", 0, 4, 0xDEADBEEF, kWire, "bad batch magic"},
         HeaderCase{"short_length", 4, 4, 10, kWire, "shorter than the header"},
-        HeaderCase{"huge_length", 4, 4, 0xFFFFFFFF, ErrorCode::record_too_large, "exceeds limit"},
+        HeaderCase{"huge_length", 4, 4, 0xFFFFFFFF, kWire, "exceeds the format limit"},
+        HeaderCase{"over_limit", 4, 4, (4U << 20U) + 1, ErrorCode::record_too_large,
+                   "exceeds limit"},
         HeaderCase{"version", 12, 2, 2, ErrorCode::unsupported_format, "version 2"},
         HeaderCase{"unknown_attr", 14, 2, 0x0100, kWire, "unknown batch attributes"},
         HeaderCase{"compression", 14, 2, 0x0001, ErrorCode::unsupported, "compression"},

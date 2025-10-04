@@ -118,11 +118,15 @@ Result<BatchHeader> decode_batch_header(ByteSpan data, std::uint32_t max_batch_b
     if (h.batch_length < kBatchHeaderSize) {
         return make_error(error_code, "batch length {} is shorter than the header", h.batch_length);
     }
+    // Beyond the format's hard cap the length field cannot be genuine; within
+    // it but above the configured limit the batch is merely too large.
+    if (h.batch_length > record::BatchLimits::kMaxBatchBytesCap) {
+        return make_error(error_code, "batch length {} exceeds the format limit {}", h.batch_length,
+                          BatchLimits::kMaxBatchBytesCap);
+    }
     if (h.batch_length > max_batch_bytes) {
-        const ErrorCode code =
-            error_code == ErrorCode::corrupt_data ? error_code : ErrorCode::record_too_large;
-        return make_error(code, "batch length {} exceeds limit {}", h.batch_length,
-                          max_batch_bytes);
+        return make_error(ErrorCode::record_too_large, "batch length {} exceeds limit {}",
+                          h.batch_length, max_batch_bytes);
     }
     if ((h.attributes & ~kKnownBatchAttributes) != 0) {
         return make_error(error_code, "unknown batch attributes {:#06x}", h.attributes);
