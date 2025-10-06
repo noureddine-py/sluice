@@ -176,6 +176,12 @@ asio::awaitable<void> PartitionWorker::close(ErrorCode reason) {
     if (closed_) {
         co_return;
     }
+    // An orderly shutdown makes os_buffered data durable before closing, and
+    // completes any fsync appends still waiting for their sync. A deleted
+    // topic's data is about to be removed, so it is not synced.
+    if (reason == ErrorCode::unavailable && log_->has_unsynced_data()) {
+        run_sync();
+    }
     closed_ = true;
     close_reason_ = reason;
     sync_signal_.cancel();

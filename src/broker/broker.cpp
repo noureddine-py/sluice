@@ -1,0 +1,537 @@
+#include "broker/broker.hpp"
+
+#include <algorithm>
+#include <format>
+#include <future>
+
+#include <asio/co_spawn.hpp>
+#include <asio/redirect_error.hpp>
+#include <asio/this_coro.hpp>
+#include <asio/use_awaitable.hpp>
+#include <asio/use_future.hpp>
+
+#include "base/assert.hpp"
+#include "base/try.hpp"
+
+namespace rivet::broker {
+namespace {
+
+// Runs a blocking callable inside a coroutine; spawned on the pool so the
+// caller's executor is never blocked.
+template <typename F>
+asio::awaitable<std::invoke_result_t<F&>> run_blocking(F f) {
+    co_return f();
+}
+
+template <typename F>
+asio::awaitable<std::invoke_result_t<F&>> on_pool(asio::thread_pool& pool, F f) {
+    co_return co_await asio::co_spawn(pool, run_blocking(std::move(f)), asio::use_awaitable);
+}
+
+constexpr std::size_t kMaxCommitEntries = 10'000;
+
+}  // namespace
+
+Broker::Broker(Passkey, const BrokerConfig& config, const Clock& clock)
+    : config_(config),
+      clock_(&clock),
+      pool_(std::max<std::size_t>(config.storage_threads, 1)),
+      sweep_strand_(asio::make_strand(pool_.get_executor())),
+      sweep_timer_(sweep_strand_) {}
+
+Broker::~Broker() {
+    shutdown();
+}
+
+Result<std::unique_ptr<Broker>> Broker::open(const BrokerConfig& config, const Clock& clock,
+                                             BrokerRecovery& recovery) {
+    RIVET_TRY(config.record_limits.validate());
+    auto broker = std::make_unique<Broker>(Passkey{}, config, clock);
+    if (Status recovered = broker->recover(recovery); !recovered.ok()) {
+        broker->shutdown();
+        return std::move(recovered).error();
+    }
+    return broker;
+}
+
+Status Broker::recover(BrokerRecovery& recovery) {
+    RIVET_ASSIGN_OR_RETURN(
+        dir_, catalog::DataDirectory::open(io::posix_file_system(), config_.data_dir,
+                                           config_.create_data_dir
+                                               ? catalog::DataDirectoryMode::create_if_missing
+                                               : catalog::DataDirectoryMode::open_existing));
+    RIVET_ASSIGN_OR_RETURN(
+        catalog_, catalog::Catalog::open(*dir_, *clock_, config_.catalog, recovery.catalog));
+    coordinator_ = std::make_unique<consumer::GroupCoordinator>(
+        *clock_, catalog_->incarnation(), config_.groups,
+        [this](std::string_view topic) -> std::optional<std::uint32_t> {
+            const std::shared_lock lock(topics_mu_);
+            const auto it = topics_.find(topic);
+            if (it == topics_.end() || it->second->deleting.load()) {
+                return std::nullopt;
+            }
+            return it->second->info.partitions;
+        });
+
+    // Partitions recover in parallel on the pool; each open is independent.
+    std::vector<std::future<Result<std::shared_ptr<TopicRuntime>>>> opening;
+    std::vector<std::unique_ptr<BrokerRecovery>> reports;
+    for (const catalog::TopicInfo& info : catalog_->list_topics()) {
+        if (info.state != catalog::TopicState::active) {
+            continue;
+        }
+        auto report = std::make_unique<BrokerRecovery>();
+        BrokerRecovery* raw = report.get();
+        reports.push_back(std::move(report));
+        opening.push_back(
+            asio::co_spawn(pool_, run_blocking([this, info, raw] { return open_topic(info, raw); }),
+                           asio::use_future));
+    }
+    for (std::size_t i = 0; i < opening.size(); ++i) {
+        RIVET_ASSIGN_OR_RETURN(std::shared_ptr<TopicRuntime> runtime, opening[i].get());
+        recovery.partitions_opened += reports[i]->partitions_opened;
+        recovery.partitions_failed += reports[i]->partitions_failed;
+        recovery.notes.insert(recovery.notes.end(), reports[i]->notes.begin(),
+                              reports[i]->notes.end());
+        const std::unique_lock lock(topics_mu_);
+        topics_.emplace(runtime->info.name, std::move(runtime));
+    }
+    return {};
+}
+
+PartitionWorkerOptions Broker::worker_options(const catalog::TopicConfig& config) const {
+    PartitionWorkerOptions options = config_.partition;
+    options.retention = config.retention_policy();
+    return options;
+}
+
+Result<std::shared_ptr<Broker::TopicRuntime>> Broker::open_topic(const catalog::TopicInfo& info,
+                                                                 BrokerRecovery* recovery) {
+    auto runtime = std::make_shared<TopicRuntime>();
+    runtime->info = info;
+    runtime->limits = config_.record_limits;
+    runtime->limits.max_batch_bytes = info.config.max_batch_bytes;
+    const PartitionWorkerOptions options = worker_options(info.config);
+    for (std::uint32_t p = 0; p < info.partitions; ++p) {
+        storage::PartitionRecovery rec;
+        RIVET_ASSIGN_OR_RETURN(
+            std::unique_ptr<storage::PartitionLog> log,
+            storage::PartitionLog::open(io::posix_file_system(), dir_->partition_dir(info.id, p),
+                                        info.config.partition_config(), *clock_, rec));
+        if (recovery != nullptr) {
+            ++recovery->partitions_opened;
+            if (log->state() == storage::PartitionState::failed) {
+                ++recovery->partitions_failed;
+            }
+            for (const std::string& note : rec.notes) {
+                recovery->notes.push_back(std::format("{}/{}: {}", info.name, p, note));
+            }
+        }
+        runtime->partitions.push_back(
+            PartitionWorker::create(std::move(log), pool_.get_executor(), options));
+    }
+    return runtime;
+}
+
+void Broker::start() {
+    {
+        const std::shared_lock lock(topics_mu_);
+        for (const auto& [name, runtime] : topics_) {
+            for (const auto& worker : runtime->partitions) {
+                worker->start();
+            }
+        }
+    }
+    asio::co_spawn(sweep_strand_, sweep_loop(), [](const std::exception_ptr& error) {
+        RIVET_ASSERT(error == nullptr, "group session sweep terminated by an exception");
+    });
+}
+
+asio::awaitable<void> Broker::sweep_loop() {
+    while (!stopping_.load()) {
+        sweep_timer_.expires_after(config_.session_sweep_interval);
+        asio::error_code ec;
+        co_await sweep_timer_.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        if (stopping_.load()) {
+            break;
+        }
+        coordinator_->expire_sessions();
+    }
+}
+
+void Broker::shutdown() {
+    if (stopped_.exchange(true)) {
+        return;
+    }
+    stopping_.store(true);
+    asio::post(sweep_strand_, [this] { sweep_timer_.cancel(); });
+    std::vector<std::shared_ptr<PartitionWorker>> workers;
+    {
+        const std::shared_lock lock(topics_mu_);
+        for (const auto& [name, runtime] : topics_) {
+            workers.insert(workers.end(), runtime->partitions.begin(), runtime->partitions.end());
+        }
+    }
+    std::vector<std::future<void>> closing;
+    closing.reserve(workers.size());
+    for (const auto& worker : workers) {
+        closing.push_back(
+            asio::co_spawn(pool_, worker->close(ErrorCode::unavailable), asio::use_future));
+    }
+    for (auto& f : closing) {
+        f.get();
+    }
+    pool_.join();
+}
+
+Result<std::shared_ptr<Broker::TopicRuntime>> Broker::find_runtime(std::string_view topic) const {
+    const std::shared_lock lock(topics_mu_);
+    const auto it = topics_.find(topic);
+    if (it == topics_.end()) {
+        return make_error(ErrorCode::unknown_topic, "topic '{}' does not exist", topic);
+    }
+    if (it->second->deleting.load()) {
+        return make_error(ErrorCode::topic_deleted, "topic '{}' is being deleted", topic);
+    }
+    return it->second;
+}
+
+Result<std::shared_ptr<PartitionWorker>> Broker::find_partition(std::string_view topic,
+                                                                std::uint32_t partition) const {
+    RIVET_ASSIGN_OR_RETURN(const std::shared_ptr<TopicRuntime> runtime, find_runtime(topic));
+    if (partition >= runtime->partitions.size()) {
+        return make_error(ErrorCode::unknown_partition, "topic '{}' has {} partitions, not {}",
+                          topic, runtime->partitions.size(), partition);
+    }
+    return runtime->partitions[partition];
+}
+
+TopicDescription Broker::describe(const TopicRuntime& runtime) const {
+    TopicDescription out;
+    out.info = runtime.info;
+    for (std::uint32_t p = 0; p < runtime.partitions.size(); ++p) {
+        const storage::PartitionLog& log = runtime.partitions[p]->log();
+        out.partitions.push_back(PartitionStatus{.index = p,
+                                                 .offsets = log.offsets(),
+                                                 .state = log.state(),
+                                                 .failure_reason = log.failure_reason(),
+                                                 .size_bytes = log.size_bytes()});
+    }
+    return out;
+}
+
+asio::awaitable<Result<TopicDescription>> Broker::create_topic(std::string name,
+                                                               std::uint32_t partitions,
+                                                               catalog::TopicConfig config) {
+    RIVET_ASSIGN_OR_CO_RETURN(const catalog::TopicInfo info,
+                              co_await on_pool(pool_, [this, &name, partitions, &config] {
+                                  return catalog_->create_topic(name, partitions, config);
+                              }));
+    RIVET_ASSIGN_OR_CO_RETURN(
+        std::shared_ptr<TopicRuntime> runtime,
+        co_await on_pool(pool_, [this, &info] { return open_topic(info, nullptr); }));
+    for (const auto& worker : runtime->partitions) {
+        worker->start();
+    }
+    TopicDescription description = describe(*runtime);
+    const std::unique_lock lock(topics_mu_);
+    topics_.insert_or_assign(info.name, std::move(runtime));
+    co_return description;
+}
+
+asio::awaitable<Result<TopicDescription>> Broker::update_topic_config(std::string name,
+                                                                      catalog::TopicConfig config) {
+    RIVET_ASSIGN_OR_CO_RETURN(const std::shared_ptr<TopicRuntime> runtime, find_runtime(name));
+    RIVET_ASSIGN_OR_CO_RETURN(const catalog::TopicInfo info,
+                              co_await on_pool(pool_, [this, &name, &config] {
+                                  return catalog_->update_topic_config(name, config);
+                              }));
+    // Retention changes apply to running partitions; durability and segment
+    // size are immutable (the catalog refuses them).
+    for (const auto& worker : runtime->partitions) {
+        worker->set_retention(info.config.retention_policy());
+    }
+    {
+        const std::unique_lock lock(topics_mu_);
+        runtime->info = info;
+        runtime->limits.max_batch_bytes = info.config.max_batch_bytes;
+    }
+    co_return describe(*runtime);
+}
+
+asio::awaitable<Status> Broker::delete_topic(std::string name) {
+    RIVET_ASSIGN_OR_CO_RETURN(const std::shared_ptr<TopicRuntime> runtime, find_runtime(name));
+    RIVET_ASSIGN_OR_CO_RETURN(const catalog::TopicInfo info, co_await on_pool(pool_, [this, &name] {
+                                  return catalog_->begin_delete_topic(name);
+                              }));
+    // From here new operations see topic_deleted (delivery.md section 14).
+    runtime->deleting.store(true);
+    coordinator_->on_topic_deleted(name);
+    for (const auto& worker : runtime->partitions) {
+        co_await worker->close(ErrorCode::topic_deleted);
+    }
+    const Status finished =
+        co_await on_pool(pool_, [this, id = info.id] { return catalog_->finish_delete_topic(id); });
+    if (finished.ok()) {
+        const std::unique_lock lock(topics_mu_);
+        const auto it = topics_.find(name);
+        if (it != topics_.end() && it->second == runtime) {
+            topics_.erase(it);
+        }
+    }
+    co_return finished;
+}
+
+Result<TopicDescription> Broker::describe_topic(std::string_view name) const {
+    RIVET_ASSIGN_OR_RETURN(const std::shared_ptr<TopicRuntime> runtime, find_runtime(name));
+    return describe(*runtime);
+}
+
+std::vector<catalog::TopicInfo> Broker::list_topics(std::string_view prefix) const {
+    std::vector<catalog::TopicInfo> out;
+    const std::shared_lock lock(topics_mu_);
+    for (const auto& [name, runtime] : topics_) {
+        if (!runtime->deleting.load() && name.starts_with(prefix)) {
+            out.push_back(runtime->info);
+        }
+    }
+    return out;
+}
+
+asio::awaitable<Result<AppendAck>> Broker::publish(std::string topic, std::uint32_t partition,
+                                                   Bytes batch) {
+    RIVET_ASSIGN_OR_CO_RETURN(const std::shared_ptr<TopicRuntime> runtime, find_runtime(topic));
+    if (partition >= runtime->partitions.size()) {
+        co_return make_error(ErrorCode::unknown_partition, "topic '{}' has {} partitions, not {}",
+                             topic, runtime->partitions.size(), partition);
+    }
+    record::BatchLimits limits;
+    {
+        const std::shared_lock lock(topics_mu_);
+        limits = runtime->limits;
+    }
+    // Checksum verification of a multi-megabyte batch is real CPU work; it
+    // runs on the pool rather than the session's network thread.
+    RIVET_ASSIGN_OR_CO_RETURN(
+        const record::BatchHeader header, co_await on_pool(pool_, [&batch, &limits] {
+            return record::validate_batch(batch, limits, ErrorCode::corrupt_data);
+        }));
+    if (header.producer) {
+        co_return make_error(ErrorCode::unsupported,
+                             "producer deduplication is not supported by this server");
+    }
+    co_return co_await runtime->partitions[partition]->submit_append(std::move(batch), header);
+}
+
+asio::awaitable<Result<FetchResult>> Broker::fetch(std::string topic, std::uint32_t partition,
+                                                   std::uint64_t offset, std::uint32_t max_bytes,
+                                                   std::chrono::milliseconds max_wait,
+                                                   std::uint32_t max_response_bytes) {
+    RIVET_ASSIGN_OR_CO_RETURN(const std::shared_ptr<PartitionWorker> worker,
+                              find_partition(topic, partition));
+    max_wait = std::clamp(max_wait, std::chrono::milliseconds::zero(), config_.max_fetch_wait);
+    const MonoTime deadline = SteadyClock::now() + max_wait;
+    const auto executor = co_await asio::this_coro::executor;
+
+    for (;;) {
+        Result<storage::FetchResult> read = co_await on_pool(
+            pool_, [&worker, offset, max_bytes] { return worker->log().read(offset, max_bytes); });
+        if (!read.ok()) {
+            co_return std::move(read).error();
+        }
+        const bool expired = SteadyClock::now() >= deadline;
+        if (!read->data.empty() || expired) {
+            if (read->data.size() > max_response_bytes) {
+                co_return make_error(ErrorCode::record_too_large,
+                                     "the batch at offset {} is {} bytes, above the {} bytes the "
+                                     "client accepts; raise the client's receive limit",
+                                     offset, read->data.size(), max_response_bytes);
+            }
+            co_return FetchResult{.batches = std::move(read->data),
+                                  .log_start_offset = read->offsets.log_start_offset,
+                                  .high_watermark = read->offsets.high_watermark};
+        }
+
+        // Long poll: wait for the HWM to pass `offset` or for the deadline.
+        auto timer = std::make_shared<asio::steady_timer>(executor, deadline);
+        const DataNotifier::Registration registration = worker->notifier().add(offset, timer);
+        // Re-check after registering so a notification that raced with the
+        // registration cannot be missed.
+        if (worker->log().offsets().high_watermark <= offset
+            && worker->log().state() == storage::PartitionState::healthy) {
+            asio::error_code ec;
+            co_await timer->async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        }
+        worker->notifier().remove(registration);
+        const asio::cancellation_state cancellation = co_await asio::this_coro::cancellation_state;
+        if (cancellation.cancelled() != asio::cancellation_type::none) {
+            co_return make_error(ErrorCode::cancelled, "fetch cancelled");
+        }
+        if (Result<std::shared_ptr<TopicRuntime>> still = find_runtime(topic); !still.ok()) {
+            co_return std::move(still).error();
+        }
+    }
+}
+
+asio::awaitable<Result<ListOffsetsResult>> Broker::list_offsets(std::string topic,
+                                                                std::uint32_t partition,
+                                                                OffsetQuery query,
+                                                                std::int64_t timestamp_ms) {
+    RIVET_ASSIGN_OR_CO_RETURN(const std::shared_ptr<PartitionWorker> worker,
+                              find_partition(topic, partition));
+    const storage::PartitionLog& log = worker->log();
+    if (log.state() == storage::PartitionState::failed) {
+        co_return make_error(ErrorCode::partition_unavailable, "partition failed: {}",
+                             log.failure_reason());
+    }
+    const storage::PartitionOffsets offsets = log.offsets();
+    ListOffsetsResult out{.log_start_offset = offsets.log_start_offset,
+                          .high_watermark = offsets.high_watermark};
+    switch (query) {
+        case OffsetQuery::earliest:
+            out.offset = offsets.log_start_offset;
+            break;
+        case OffsetQuery::latest:
+            out.offset = offsets.high_watermark;
+            break;
+        case OffsetQuery::timestamp: {
+            RIVET_ASSIGN_OR_CO_RETURN(out.offset, co_await on_pool(pool_, [&log, timestamp_ms] {
+                                          return log.offset_for_timestamp(timestamp_ms);
+                                      }));
+            break;
+        }
+    }
+    co_return out;
+}
+
+Result<consumer::JoinResult> Broker::join_group(std::string_view group, std::string_view member_id,
+                                                const std::vector<std::string>& topics,
+                                                std::chrono::milliseconds session_timeout) {
+    RIVET_TRY(catalog::validate_group_name(group));
+    return coordinator_->join(group, member_id, topics, session_timeout);
+}
+
+Status Broker::heartbeat(std::string_view group, std::string_view member_id,
+                         std::uint64_t generation) {
+    return coordinator_->heartbeat(group, member_id, generation);
+}
+
+Status Broker::leave_group(std::string_view group, std::string_view member_id) {
+    return coordinator_->leave(group, member_id);
+}
+
+asio::awaitable<Status> Broker::commit_offsets(std::string group, std::string member_id,
+                                               std::uint64_t generation,
+                                               std::vector<CommitEntry> entries) {
+    RIVET_CO_TRY(catalog::validate_group_name(group));
+    if (entries.empty() || entries.size() > kMaxCommitEntries) {
+        co_return make_error(ErrorCode::invalid_argument,
+                             "a commit must name between 1 and {} partitions", kMaxCommitEntries);
+    }
+    std::vector<consumer::PartitionRef> refs;
+    std::vector<catalog::OffsetCommit> commits;
+    refs.reserve(entries.size());
+    commits.reserve(entries.size());
+    for (CommitEntry& e : entries) {
+        RIVET_ASSIGN_OR_CO_RETURN(const std::shared_ptr<PartitionWorker> worker,
+                                  find_partition(e.topic, e.partition));
+        RIVET_ASSIGN_OR_CO_RETURN(const std::shared_ptr<TopicRuntime> runtime,
+                                  find_runtime(e.topic));
+        // Check 5 of consumer-groups.md section 4. The HWM never decreases, so
+        // checking it before the durable write is sufficient.
+        const std::uint64_t hwm = worker->log().offsets().high_watermark;
+        if (e.offset > hwm) {
+            co_return make_error(ErrorCode::offset_out_of_range,
+                                 "cannot commit offset {} for {}/{}: high watermark is {}",
+                                 e.offset, e.topic, e.partition, hwm);
+        }
+        refs.push_back(consumer::PartitionRef{e.topic, e.partition});
+        commits.push_back(catalog::OffsetCommit{.topic_id = runtime->info.id,
+                                                .partition = e.partition,
+                                                .offset = e.offset,
+                                                .generation = generation,
+                                                .metadata = std::move(e.metadata)});
+    }
+    // The coordinator holds the group's lock across the durable write, so
+    // that blocking step belongs on the pool.
+    co_return co_await on_pool(pool_, [this, &group, &member_id, generation, &refs, &commits] {
+        return coordinator_->commit(group, member_id, generation, refs, [this, &group, &commits] {
+            return catalog_->commit_offsets(group, commits);
+        });
+    });
+}
+
+Result<std::vector<CommittedEntry>> Broker::fetch_committed_offsets(
+    std::string_view group,
+    const std::vector<std::pair<std::string, std::uint32_t>>& partitions) const {
+    RIVET_TRY(catalog::validate_group_name(group));
+    std::vector<CommittedEntry> out;
+    if (partitions.empty()) {
+        for (const auto& [key, position] : catalog_->committed_positions(group)) {
+            const auto topic = catalog_->find_topic(key.topic_id);
+            if (!topic || topic->state != catalog::TopicState::active) {
+                continue;
+            }
+            out.push_back(CommittedEntry{.topic = topic->name,
+                                         .partition = key.partition,
+                                         .offset = position.offset,
+                                         .metadata = position.metadata});
+        }
+        return out;
+    }
+    for (const auto& [topic, partition] : partitions) {
+        RIVET_ASSIGN_OR_RETURN(const std::shared_ptr<TopicRuntime> runtime, find_runtime(topic));
+        if (partition >= runtime->info.partitions) {
+            return make_error(ErrorCode::unknown_partition, "topic '{}' has no partition {}", topic,
+                              partition);
+        }
+        CommittedEntry entry{.topic = topic, .partition = partition};
+        if (const auto position =
+                catalog_->committed_position(group, runtime->info.id, partition)) {
+            entry.offset = position->offset;
+            entry.metadata = position->metadata;
+        }
+        out.push_back(std::move(entry));
+    }
+    return out;
+}
+
+std::optional<consumer::GroupDescription> Broker::describe_group(std::string_view group) const {
+    return coordinator_->describe(group);
+}
+
+std::uint64_t Broker::incarnation() const {
+    return catalog_->incarnation();
+}
+
+HealthReport Broker::health() const {
+    HealthReport report;
+    report.incarnation = catalog_->incarnation();
+    report.group_members = coordinator_->member_count();
+    if (stopping_.load()) {
+        report.not_ready_reasons.emplace_back("server is shutting down");
+    }
+    if (catalog_->failed()) {
+        report.not_ready_reasons.push_back("catalog unavailable: " + catalog_->failure_reason());
+    }
+    const std::shared_lock lock(topics_mu_);
+    for (const auto& [name, runtime] : topics_) {
+        if (runtime->deleting.load()) {
+            continue;
+        }
+        ++report.topics;
+        for (std::uint32_t p = 0; p < runtime->partitions.size(); ++p) {
+            ++report.partitions;
+            const storage::PartitionLog& log = runtime->partitions[p]->log();
+            if (log.state() == storage::PartitionState::failed) {
+                ++report.failed_partitions;
+                report.not_ready_reasons.push_back(
+                    std::format("partition {}/{} failed: {}", name, p, log.failure_reason()));
+            }
+        }
+    }
+    report.ready = report.not_ready_reasons.empty();
+    return report;
+}
+
+}  // namespace rivet::broker

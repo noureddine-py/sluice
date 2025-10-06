@@ -38,6 +38,28 @@
     lhs = std::move(tmp).value()
 // NOLINTEND(bugprone-macro-parentheses)
 
+// Coroutine forms of the two macros above: identical, but `co_return` the
+// error. Used in asio::awaitable functions, where `return` is ill-formed.
+#define RIVET_CO_TRY(expr)                                     \
+    do {                                                       \
+        auto&& rivet_co_try_result_ = (expr);                  \
+        if (!rivet_co_try_result_.ok()) {                      \
+            co_return std::move(rivet_co_try_result_).error(); \
+        }                                                      \
+    } while (false)
+
+#define RIVET_ASSIGN_OR_CO_RETURN(lhs, expr) \
+    RIVET_ASSIGN_OR_CO_RETURN_IMPL(RIVET_CONCAT(rivet_aocr_, __LINE__), lhs, expr)
+
+// NOLINTBEGIN(bugprone-macro-parentheses): see RIVET_ASSIGN_OR_RETURN_IMPL.
+#define RIVET_ASSIGN_OR_CO_RETURN_IMPL(tmp, lhs, expr) \
+    auto tmp = (expr);                                 \
+    if (!tmp.ok()) {                                   \
+        co_return std::move(tmp).error();              \
+    }                                                  \
+    lhs = std::move(tmp).value()
+// NOLINTEND(bugprone-macro-parentheses)
+
 namespace rivet {
 
 // Builds an Error with a std::format message.

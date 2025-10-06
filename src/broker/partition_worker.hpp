@@ -97,7 +97,9 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
     void start();
 
     // Stops accepting work and fails waiting appends with `reason`
-    // (topic_deleted or unavailable). Idempotent. Completes on the strand.
+    // (topic_deleted or unavailable). With `unavailable` (orderly shutdown)
+    // unsynced data is synced first, so waiting appends are acknowledged if
+    // that sync succeeds. Idempotent. Completes on the strand.
     [[nodiscard]] asio::awaitable<void> close(ErrorCode reason);
 
     // Runs one maintenance pass now (rolling and retention); used by the

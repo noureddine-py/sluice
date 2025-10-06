@@ -1,0 +1,265 @@
+#include "broker/broker.hpp"
+
+#include <chrono>
+#include <future>
+
+#include <asio/co_spawn.hpp>
+#include <asio/use_future.hpp>
+#include <gtest/gtest.h>
+
+#include "support/batches.hpp"
+#include "support/temp_dir.hpp"
+
+namespace rivet::broker {
+namespace {
+
+using namespace std::chrono_literals;
+using test::make_numbered_batch;
+using test::values_in;
+
+constexpr std::uint32_t kReceiveLimit = 16U << 20U;
+
+class BrokerTest : public ::testing::Test {
+  protected:
+    test::TempDir tmp_;
+    BrokerConfig config_ = [this] {
+        BrokerConfig c;
+        c.data_dir = tmp_ / "data";
+        c.create_data_dir = true;
+        c.storage_threads = 3;
+        c.partition.maintenance_interval = 1h;
+        return c;
+    }();
+    std::unique_ptr<Broker> broker_;
+    BrokerRecovery recovery_;
+
+    void SetUp() override { reopen(); }
+
+    void reopen() {
+        if (broker_) {
+            broker_->shutdown();
+            broker_.reset();
+        }
+        recovery_ = BrokerRecovery{};
+        auto b = Broker::open(config_, system_clock(), recovery_);
+        ASSERT_TRUE(b.ok()) << b.error().to_string();
+        broker_ = std::move(b).value();
+        broker_->start();
+    }
+
+    template <typename T>
+    std::future<T> spawn(asio::awaitable<T> coro) {
+        return asio::co_spawn(broker_->blocking_executor(), std::move(coro), asio::use_future);
+    }
+    template <typename T>
+    T run(asio::awaitable<T> coro) {
+        return spawn(std::move(coro)).get();
+    }
+
+    TopicDescription create(const std::string& name, std::uint32_t partitions = 2,
+                            catalog::TopicConfig config = {}) {
+        auto r = run(broker_->create_topic(name, partitions, config));
+        EXPECT_TRUE(r.ok()) << r.error().to_string();
+        return r.ok() ? std::move(r).value() : TopicDescription{};
+    }
+
+    Result<AppendAck> publish(const std::string& topic, std::uint32_t partition,
+                              std::uint32_t records, const std::string& prefix = "v") {
+        return run(broker_->publish(topic, partition, make_numbered_batch(0, records, prefix)));
+    }
+
+    Result<FetchResult> fetch(const std::string& topic, std::uint32_t partition,
+                              std::uint64_t offset, std::chrono::milliseconds wait = 0ms,
+                              std::uint32_t max_bytes = 1U << 20U) {
+        return run(broker_->fetch(topic, partition, offset, max_bytes, wait, kReceiveLimit));
+    }
+};
+
+TEST_F(BrokerTest, PublishThenFetchRoundTrip) {
+    const TopicDescription t = create("orders", 3);
+    EXPECT_EQ(t.partitions.size(), 3U);
+    const auto ack = publish("orders", 1, 4, "a");
+    ASSERT_TRUE(ack.ok()) << ack.error().to_string();
+    EXPECT_EQ(ack->base_offset, 0U);
+    EXPECT_EQ(ack->level, AckLevel::durable);
+    ASSERT_TRUE(publish("orders", 1, 2, "b").ok());
+
+    const auto f = fetch("orders", 1, 0);
+    ASSERT_TRUE(f.ok()) << f.error().to_string();
+    EXPECT_EQ(f->high_watermark, 6U);
+    EXPECT_EQ(values_in(f->batches),
+              (std::vector<std::string>{"a-0", "a-1", "a-2", "a-3", "b-0", "b-1"}));
+    EXPECT_TRUE(fetch("orders", 0, 0)->batches.empty()) << "partitions are independent";
+}
+
+TEST_F(BrokerTest, LongPollWakesWhenDataArrives) {
+    create("events", 1);
+    const auto started = std::chrono::steady_clock::now();
+    auto pending = spawn(broker_->fetch("events", 0, 0, 1U << 20U, 10s, kReceiveLimit));
+    std::this_thread::sleep_for(50ms);
+    ASSERT_TRUE(publish("events", 0, 1).ok());
+    const auto f = pending.get();
+    ASSERT_TRUE(f.ok()) << f.error().to_string();
+    EXPECT_EQ(values_in(f->batches).size(), 1U);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 5s) << "woken by data, not deadline";
+}
+
+TEST_F(BrokerTest, LongPollReturnsEmptyAtDeadline) {
+    create("quiet", 1);
+    const auto started = std::chrono::steady_clock::now();
+    const auto f = fetch("quiet", 0, 0, 150ms);
+    ASSERT_TRUE(f.ok());
+    EXPECT_TRUE(f->batches.empty());
+    EXPECT_GE(std::chrono::steady_clock::now() - started, 150ms);
+}
+
+TEST_F(BrokerTest, FetchErrorsAndResponseLimit) {
+    create("t", 1);
+    ASSERT_TRUE(publish("t", 0, 100).ok());
+    EXPECT_EQ(fetch("t", 0, 101).code(), ErrorCode::offset_out_of_range);
+    EXPECT_EQ(fetch("t", 5, 0).code(), ErrorCode::unknown_partition);
+    EXPECT_EQ(fetch("missing", 0, 0).code(), ErrorCode::unknown_topic);
+    const auto small = run(broker_->fetch("t", 0, 0, 1U << 20U, 0ms, /*max_response_bytes=*/100));
+    EXPECT_EQ(small.code(), ErrorCode::record_too_large);
+}
+
+TEST_F(BrokerTest, PublishValidation) {
+    catalog::TopicConfig small;
+    small.max_batch_bytes = 2048;
+    create("strict", 1, small);
+    Bytes corrupt = make_numbered_batch(0, 3);
+    corrupt.back() ^= std::byte{1};
+    EXPECT_EQ(run(broker_->publish("strict", 0, corrupt)).code(), ErrorCode::corrupt_data);
+    EXPECT_EQ(publish("strict", 0, 500).code(), ErrorCode::record_too_large)
+        << "the topic's max_batch_bytes applies";
+    EXPECT_EQ(run(broker_->publish("strict", 0, Bytes(10))).code(), ErrorCode::corrupt_data);
+    EXPECT_EQ(publish("strict", 3, 1).code(), ErrorCode::unknown_partition);
+    EXPECT_EQ(fetch("strict", 0, 0)->high_watermark, 0U) << "nothing was appended";
+}
+
+TEST_F(BrokerTest, TopicsAndDataSurviveRestart) {
+    create("durable", 2);
+    ASSERT_TRUE(publish("durable", 0, 3).ok());
+    ASSERT_TRUE(publish("durable", 1, 5).ok());
+    const std::uint64_t incarnation = broker_->incarnation();
+    reopen();
+    EXPECT_EQ(broker_->incarnation(), incarnation + 1);
+    EXPECT_EQ(recovery_.partitions_opened, 2U);
+    EXPECT_EQ(recovery_.partitions_failed, 0U);
+    const auto d = broker_->describe_topic("durable");
+    ASSERT_TRUE(d.ok());
+    EXPECT_EQ(d->partitions[0].offsets.high_watermark, 3U);
+    EXPECT_EQ(d->partitions[1].offsets.high_watermark, 5U);
+    EXPECT_EQ(values_in(fetch("durable", 1, 0)->batches).size(), 5U);
+    EXPECT_EQ(publish("durable", 1, 1)->base_offset, 5U);
+}
+
+TEST_F(BrokerTest, SecondBrokerCannotOwnTheDataDirectory) {
+    BrokerRecovery rec;
+    auto second = Broker::open(config_, system_clock(), rec);
+    ASSERT_FALSE(second.ok());
+    EXPECT_EQ(second.code(), ErrorCode::unavailable);
+    EXPECT_NE(second.error().message().find("locked"), std::string::npos);
+}
+
+TEST_F(BrokerTest, DeleteTopicWakesWaitersAndAllowsRecreation) {
+    create("doomed", 1);
+    ASSERT_TRUE(publish("doomed", 0, 2).ok());
+    auto waiter = spawn(broker_->fetch("doomed", 0, 2, 1U << 20U, 10s, kReceiveLimit));
+    std::this_thread::sleep_for(50ms);
+    ASSERT_TRUE(run(broker_->delete_topic("doomed")).ok());
+    const auto woken = waiter.get();
+    EXPECT_FALSE(woken.ok());
+    EXPECT_TRUE(woken.code() == ErrorCode::topic_deleted
+                || woken.code() == ErrorCode::unknown_topic)
+        << woken.error().to_string();
+    EXPECT_EQ(publish("doomed", 0, 1).code(), ErrorCode::unknown_topic);
+    EXPECT_EQ(run(broker_->delete_topic("doomed")).code(), ErrorCode::unknown_topic);
+
+    const TopicDescription again = create("doomed", 1);
+    EXPECT_EQ(again.partitions[0].offsets.high_watermark, 0U) << "a new topic, new log";
+    reopen();
+    EXPECT_TRUE(broker_->describe_topic("doomed").ok());
+}
+
+TEST_F(BrokerTest, ListOffsets) {
+    create("t", 1);
+    ASSERT_TRUE(publish("t", 0, 10).ok());
+    const auto earliest = run(broker_->list_offsets("t", 0, OffsetQuery::earliest, 0));
+    const auto latest = run(broker_->list_offsets("t", 0, OffsetQuery::latest, 0));
+    ASSERT_TRUE(earliest.ok() && latest.ok());
+    EXPECT_EQ(earliest->offset, 0U);
+    EXPECT_EQ(latest->offset, 10U);
+    // make_numbered_batch timestamps records 1000, 1001, ...
+    EXPECT_EQ(run(broker_->list_offsets("t", 0, OffsetQuery::timestamp, 0))->offset, 0U);
+    EXPECT_FALSE(
+        run(broker_->list_offsets("t", 0, OffsetQuery::timestamp, 99'999))->offset.has_value());
+}
+
+TEST_F(BrokerTest, GroupCommitsAreFencedBoundedAndDurable) {
+    create("orders", 2);
+    ASSERT_TRUE(publish("orders", 0, 10).ok());
+    const auto a = broker_->join_group("billing", "", {"orders"}, 10s);
+    ASSERT_TRUE(a.ok()) << a.error().to_string();
+    ASSERT_EQ(a->assignment.size(), 1U);
+
+    EXPECT_TRUE(run(broker_->commit_offsets("billing", a->member_id, a->generation,
+                                            {{"orders", 0, 7, "m"}}))
+                    .ok());
+    EXPECT_EQ(run(broker_->commit_offsets("billing", a->member_id, a->generation,
+                                          {{"orders", 0, 11, ""}}))
+                  .code(),
+              ErrorCode::offset_out_of_range)
+        << "cannot commit past the high watermark";
+
+    const auto b = broker_->join_group("billing", "", {"orders"}, 10s);
+    ASSERT_TRUE(b.ok());
+    EXPECT_EQ(
+        run(broker_->commit_offsets("billing", a->member_id, a->generation, {{"orders", 0, 8, ""}}))
+            .code(),
+        ErrorCode::rebalance_required);
+
+    reopen();
+    const auto committed = broker_->fetch_committed_offsets("billing", {});
+    ASSERT_TRUE(committed.ok());
+    ASSERT_EQ(committed->size(), 1U);
+    EXPECT_EQ((*committed)[0].offset, 7U);
+    EXPECT_EQ((*committed)[0].metadata, "m");
+    const auto one = broker_->fetch_committed_offsets("billing", {{"orders", 1}});
+    ASSERT_TRUE(one.ok());
+    EXPECT_FALSE((*one)[0].offset.has_value());
+    EXPECT_EQ(broker_->heartbeat("billing", a->member_id, a->generation).code(),
+              ErrorCode::unknown_member)
+        << "membership does not survive a restart";
+}
+
+TEST_F(BrokerTest, HealthReportsFailedPartitions) {
+    create("t", 2);
+    ASSERT_TRUE(publish("t", 1, 50).ok());
+    ASSERT_TRUE(publish("t", 1, 50).ok());
+    EXPECT_TRUE(broker_->health().ready);
+    const auto topic_id = broker_->describe_topic("t")->info.id;
+    broker_->shutdown();
+    broker_.reset();
+    {
+        // Damage a record in the middle of partition 1's only segment.
+        auto f = io::posix_file_system()
+                     .open(config_.data_dir / "topics" / std::to_string(topic_id) / "1"
+                               / storage::segment_file_name(0),
+                           io::OpenMode::read_write)
+                     .value();
+        ASSERT_TRUE(f->write_at(200, as_bytes("XXXX")).ok());
+    }
+    reopen();
+    EXPECT_EQ(recovery_.partitions_failed, 1U);
+    const HealthReport h = broker_->health();
+    EXPECT_FALSE(h.ready);
+    EXPECT_EQ(h.failed_partitions, 1U);
+    ASSERT_EQ(h.not_ready_reasons.size(), 1U);
+    EXPECT_NE(h.not_ready_reasons[0].find("t/1"), std::string::npos);
+    EXPECT_EQ(publish("t", 1, 1).code(), ErrorCode::partition_unavailable);
+    EXPECT_TRUE(publish("t", 0, 1).ok()) << "other partitions keep serving";
+}
+
+}  // namespace
+}  // namespace rivet::broker
