@@ -2,7 +2,8 @@
 
 // The Hello exchange (docs/contracts/wire-protocol.md, section 8): the first
 // request on every connection. It selects the protocol version and tells each
-// peer the largest payload the other accepts.
+// peer the largest payload the other accepts. The codec shape is the one
+// described in body_codec.hpp.
 
 #include <cstddef>
 #include <cstdint>
@@ -32,40 +33,34 @@ inline constexpr std::uint32_t kMinAdvertisedPayloadSize = kHandshakePayloadLimi
 
 inline constexpr std::size_t kMaxClientNameSize = 64;
 
-struct HelloRequest {
-    ProtocolVersionRange versions = kSupportedProtocolVersions;
-    std::uint32_t max_payload_size = 0;  // largest response payload the client accepts
-    std::string client_name{};           // printable ASCII; the server logs it verbatim
-
-    friend bool operator==(const HelloRequest&, const HelloRequest&) = default;
-};
-
 struct HelloResponse {
     std::uint16_t version = 0;           // the selected protocol version
     std::uint32_t max_payload_size = 0;  // largest request payload the server accepts
     std::uint32_t max_in_flight_requests = 0;
 
+    [[nodiscard]] Status validate() const;
+    void encode(ByteWriter& out) const;
+    // Also fails if the server selected a version outside `offered`, the range
+    // the client sent; that check cannot be forgotten by the caller.
+    [[nodiscard]] static Result<HelloResponse> decode(ByteSpan body, ProtocolVersionRange offered);
+
     friend bool operator==(const HelloResponse&, const HelloResponse&) = default;
 };
 
-// Report the first contract rule the message breaks, as protocol_error.
-[[nodiscard]] Status validate_hello_request(const HelloRequest& request);
-[[nodiscard]] Status validate_hello_response(const HelloResponse& response);
+struct HelloRequest {
+    static constexpr MessageType kType = MessageType::hello;
+    using Response = HelloResponse;
 
-// Appends the request body. Precondition: validate_hello_request() succeeds.
-void encode_hello_request(const HelloRequest& request, ByteWriter& out);
+    ProtocolVersionRange versions = kSupportedProtocolVersions;
+    std::uint32_t max_payload_size = 0;  // largest response payload the client accepts
+    std::string client_name{};           // printable ASCII; the server logs it verbatim
 
-// Decodes and validates a request body; every failure is protocol_error.
-[[nodiscard]] Result<HelloRequest> decode_hello_request(ByteSpan body);
+    [[nodiscard]] Status validate() const;
+    void encode(ByteWriter& out) const;
+    [[nodiscard]] static Result<HelloRequest> decode(ByteSpan body);
 
-// Appends the response body, which follows an ok envelope. Precondition:
-// validate_hello_response() succeeds.
-void encode_hello_response(const HelloResponse& response, ByteWriter& out);
-
-// Decodes and validates a response body; every failure is protocol_error,
-// including a selected version outside `offered`, the range the client sent.
-[[nodiscard]] Result<HelloResponse> decode_hello_response(ByteSpan body,
-                                                          ProtocolVersionRange offered);
+    friend bool operator==(const HelloRequest&, const HelloRequest&) = default;
+};
 
 // The highest version in both ranges. Fails with unsupported_version, naming
 // both ranges, when they do not overlap.

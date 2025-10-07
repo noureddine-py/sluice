@@ -2,10 +2,9 @@
 
 #include <algorithm>
 #include <string_view>
-#include <utility>
 
-#include "base/assert.hpp"
 #include "base/try.hpp"
+#include "protocol/body_codec.hpp"
 
 namespace rivet::protocol {
 namespace {
@@ -17,101 +16,83 @@ bool is_printable_ascii(std::string_view s) {
     });
 }
 
-Status validate_payload_limit(std::uint32_t size, std::string_view peer) {
+Status check_payload_limit(std::uint32_t size, std::string_view peer) {
     if (size < kMinAdvertisedPayloadSize || size > kMaxPayloadSize) {
-        return make_error(ErrorCode::protocol_error, "{} max_payload_size {} is outside {}..{}",
+        return make_error(ErrorCode::invalid_argument, "{} max_payload_size {} is outside {}..{}",
                           peer, size, kMinAdvertisedPayloadSize, kMaxPayloadSize);
     }
     return {};
 }
 
-Result<HelloRequest> read_hello_request(ByteSpan body) {
-    ByteReader reader(body, ErrorCode::protocol_error);
-    HelloRequest request;
-    RIVET_ASSIGN_OR_RETURN(request.versions.min, reader.u16());
-    RIVET_ASSIGN_OR_RETURN(request.versions.max, reader.u16());
-    RIVET_ASSIGN_OR_RETURN(request.max_payload_size, reader.u32());
-    RIVET_ASSIGN_OR_RETURN(const std::string_view name, reader.string16(kMaxClientNameSize));
-    request.client_name = std::string(name);
-    RIVET_TRY(reader.expect_end());
-    RIVET_TRY(validate_hello_request(request));
-    return request;
+Result<HelloRequest> read_request(ByteReader& in) {
+    HelloRequest m;
+    RIVET_ASSIGN_OR_RETURN(m.versions.min, in.u16());
+    RIVET_ASSIGN_OR_RETURN(m.versions.max, in.u16());
+    RIVET_ASSIGN_OR_RETURN(m.max_payload_size, in.u32());
+    RIVET_ASSIGN_OR_RETURN(m.client_name, body::read_string(in, kMaxClientNameSize));
+    return m;
 }
 
-Result<HelloResponse> read_hello_response(ByteSpan body, ProtocolVersionRange offered) {
-    ByteReader reader(body, ErrorCode::protocol_error);
-    HelloResponse response;
-    RIVET_ASSIGN_OR_RETURN(response.version, reader.u16());
-    RIVET_ASSIGN_OR_RETURN(response.max_payload_size, reader.u32());
-    RIVET_ASSIGN_OR_RETURN(response.max_in_flight_requests, reader.u32());
-    RIVET_TRY(reader.expect_end());
-    RIVET_TRY(validate_hello_response(response));
-    if (response.version < offered.min || response.version > offered.max) {
-        return make_error(ErrorCode::protocol_error,
-                          "server selected protocol version {} outside the offered range {}..{}",
-                          response.version, offered.min, offered.max);
-    }
-    return response;
+Result<HelloResponse> read_response(ByteReader& in) {
+    HelloResponse m;
+    RIVET_ASSIGN_OR_RETURN(m.version, in.u16());
+    RIVET_ASSIGN_OR_RETURN(m.max_payload_size, in.u32());
+    RIVET_ASSIGN_OR_RETURN(m.max_in_flight_requests, in.u32());
+    return m;
 }
 
 }  // namespace
 
-Status validate_hello_request(const HelloRequest& request) {
-    const ProtocolVersionRange& versions = request.versions;
+Status HelloRequest::validate() const {
     if (versions.min == 0 || versions.min > versions.max) {
-        return make_error(ErrorCode::protocol_error, "invalid protocol version range {}..{}",
+        return make_error(ErrorCode::invalid_argument, "invalid protocol version range {}..{}",
                           versions.min, versions.max);
     }
-    RIVET_TRY(validate_payload_limit(request.max_payload_size, "client"));
-    if (request.client_name.size() > kMaxClientNameSize) {
-        return make_error(ErrorCode::protocol_error, "client_name of {} bytes exceeds {} bytes",
-                          request.client_name.size(), kMaxClientNameSize);
-    }
-    if (!is_printable_ascii(request.client_name)) {
-        return make_error(ErrorCode::protocol_error,
+    RIVET_TRY(check_payload_limit(max_payload_size, "client"));
+    RIVET_TRY(body::check_size("client_name", client_name.size(), kMaxClientNameSize));
+    if (!is_printable_ascii(client_name)) {
+        return make_error(ErrorCode::invalid_argument,
                           "client_name contains bytes outside printable ASCII");
     }
     return {};
 }
 
-Status validate_hello_response(const HelloResponse& response) {
-    if (response.version == 0) {
-        return make_error(ErrorCode::protocol_error, "protocol version 0 is invalid");
+void HelloRequest::encode(ByteWriter& out) const {
+    out.u16(versions.min);
+    out.u16(versions.max);
+    out.u32(max_payload_size);
+    out.string16(client_name);
+}
+
+Result<HelloRequest> HelloRequest::decode(ByteSpan body) {
+    return body::decode_body<HelloRequest>(body, "Hello request", read_request);
+}
+
+Status HelloResponse::validate() const {
+    if (version == 0) {
+        return make_error(ErrorCode::invalid_argument, "protocol version 0 is invalid");
     }
-    RIVET_TRY(validate_payload_limit(response.max_payload_size, "server"));
-    if (response.max_in_flight_requests == 0) {
-        return make_error(ErrorCode::protocol_error, "max_in_flight_requests must be at least 1");
+    RIVET_TRY(check_payload_limit(max_payload_size, "server"));
+    if (max_in_flight_requests == 0) {
+        return make_error(ErrorCode::invalid_argument, "max_in_flight_requests must be at least 1");
     }
     return {};
 }
 
-void encode_hello_request(const HelloRequest& request, ByteWriter& out) {
-    RIVET_DCHECK(validate_hello_request(request).ok(), "encoding an invalid Hello request");
-    out.u16(request.versions.min);
-    out.u16(request.versions.max);
-    out.u32(request.max_payload_size);
-    out.string16(request.client_name);
+void HelloResponse::encode(ByteWriter& out) const {
+    out.u16(version);
+    out.u32(max_payload_size);
+    out.u32(max_in_flight_requests);
 }
 
-Result<HelloRequest> decode_hello_request(ByteSpan body) {
-    Result<HelloRequest> request = read_hello_request(body);
-    if (!request.ok()) {
-        return with_context(std::move(request).error(), "Hello request");
-    }
-    return request;
-}
-
-void encode_hello_response(const HelloResponse& response, ByteWriter& out) {
-    RIVET_DCHECK(validate_hello_response(response).ok(), "encoding an invalid Hello response");
-    out.u16(response.version);
-    out.u32(response.max_payload_size);
-    out.u32(response.max_in_flight_requests);
-}
-
-Result<HelloResponse> decode_hello_response(ByteSpan body, ProtocolVersionRange offered) {
-    Result<HelloResponse> response = read_hello_response(body, offered);
-    if (!response.ok()) {
-        return with_context(std::move(response).error(), "Hello response");
+Result<HelloResponse> HelloResponse::decode(ByteSpan body, ProtocolVersionRange offered) {
+    RIVET_ASSIGN_OR_RETURN(HelloResponse response,
+                           body::decode_body<HelloResponse>(body, "Hello response", read_response));
+    if (response.version < offered.min || response.version > offered.max) {
+        return make_error(ErrorCode::protocol_error,
+                          "Hello response: server selected protocol version {} outside the "
+                          "offered range {}..{}",
+                          response.version, offered.min, offered.max);
     }
     return response;
 }

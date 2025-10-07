@@ -31,12 +31,40 @@ fuzz target on the frame decoder.
 
 ## 2. Encoding conventions
 
-* Integers are unsigned and **little-endian**: `u8`, `u16`, `u32`, `u64`.
-* `string16`: a `u16` byte length followed by that many bytes of UTF-8, with no
-  terminator. Every string field states its maximum length.
+* Integers are **little-endian**: `u8`, `u16`, `u32`, `u64`, and the
+  two's-complement `i64`.
+* `bool`: a `u8` that is 0 or 1.
+* `string16`: a `u16` byte length followed by that many bytes, with no
+  terminator. Text is UTF-8 unless a field says otherwise; receivers do not
+  validate UTF-8. Every string field states its maximum length.
+* `name`: a `string16` of at most 200 bytes, used for topic and group names.
+  Only the length is a wire rule; the name syntax (`delivery.md` section 14) is
+  checked by the server.
+* `bytes32`: a `u32` byte length followed by that many bytes.
+* `optional<T>`: a `bool` presence flag, followed by a `T` only when it is 1.
+* `list<T>`: a `u32` count followed by that many `T`. Every list states its
+  maximum count. A receiver rejects a count above that maximum, or a count the
+  remaining bytes could not hold, before it allocates anything.
+* `set<T>`: a `list<T>` sorted in strictly ascending order of a stated key, so
+  a set has exactly one encoding. Strings compare byte by byte.
+* Enumerations are `u8` values numbered from 1. Zero is never valid, so a
+  zeroed field cannot pass as a real value (for example, as a `durable`
+  acknowledgement).
 * There is no padding and no alignment.
-* Every length and count read from the wire is checked against its stated
-  limit before it is used to allocate, index or skip.
+
+### 2.1 Encoding rules and value rules
+
+Every limit and constraint stated in this document is an **encoding rule**. A
+body that breaks one is malformed: the receiver answers `protocol_error` and
+closes the connection (section 9, rule 4). A sender's codec reports the same
+rule as `invalid_argument` before anything is sent, so a well-behaved client
+never trips it.
+
+Rules defined by other contracts are **value rules**: name syntax, partition
+counts, topic configuration ranges, session timeouts and membership limits.
+The server checks them and fails only the request, with the code that contract
+specifies. The connection stays open. That is why some lists have a wire
+maximum above the corresponding policy limit; JoinGroup's topic list is one.
 
 ## 3. Connection lifecycle
 
@@ -286,7 +314,8 @@ Rules:
    is a dispatcher decision.
 3. **Unknown flag bits** are fatal (section 4.1).
 4. **Bodies are exact.** A body with a missing field, a length prefix above
-   its limit, or trailing bytes is malformed. The server answers it with
+   its limit, trailing bytes, or any other broken encoding rule
+   (section 2.1) is malformed. The server answers it with
    `protocol_error` and closes the connection (section 11). New fields require
    a new protocol version; there are no optional trailing fields. Once the
    version is negotiated both sides know the exact schema, so tolerating extra
@@ -354,4 +383,5 @@ not affect the connection.
 | `src/protocol/frame.hpp` | Constants, `MessageType`, `FrameFlags`, `FrameHeader`, the header codec and `encode_frame`. |
 | `src/protocol/frame_decoder.hpp` | `FrameDecoder`: incremental, bounded reassembly of frames from a byte stream. |
 | `src/protocol/envelope.hpp` | Response envelope codec (section 7). |
+| `src/protocol/body_codec.hpp` | Field encodings of section 2 and the codec shape every message body follows. |
 | `src/protocol/hello.hpp` | Hello codecs and version negotiation (section 8). |

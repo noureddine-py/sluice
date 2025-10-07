@@ -54,7 +54,7 @@ Bytes raw_response_body(std::uint16_t version, std::uint32_t max_payload, std::u
 Bytes request_body(const HelloRequest& request) {
     Bytes out;
     ByteWriter w(out);
-    encode_hello_request(request, w);
+    request.encode(w);
     return out;
 }
 
@@ -62,7 +62,7 @@ Bytes ok_response_payload(const HelloResponse& response) {
     Bytes out;
     ByteWriter w(out);
     encode_ok_envelope(w);
-    encode_hello_response(response, w);
+    response.encode(w);
     return out;
 }
 
@@ -96,14 +96,14 @@ TEST(Hello, RequestRoundTripsAtTheBoundsOfEveryField) {
          .client_name = " rivet-cpp/0.1.0 (linux) "},
     };
     for (const HelloRequest& request : requests) {
-        ASSERT_TRUE(validate_hello_request(request).ok()) << request.client_name;
-        const Result<HelloRequest> decoded = decode_hello_request(request_body(request));
+        ASSERT_TRUE(request.validate().ok()) << request.client_name;
+        const Result<HelloRequest> decoded = HelloRequest::decode(request_body(request));
         ASSERT_TRUE(decoded.ok()) << decoded.error().to_string();
         EXPECT_EQ(*decoded, request);
     }
 }
 
-TEST(Hello, RequestValidationRejectsEachBrokenRule) {
+TEST(Hello, RequestRulesAreEnforcedOnBothSides) {
     const auto with = [](auto mutate) {
         HelloRequest request = valid_request();
         mutate(request);
@@ -122,37 +122,40 @@ TEST(Hello, RequestValidationRejectsEachBrokenRule) {
         with([](HelloRequest& r) { r.client_name = std::string("nul\0", 4); }),
     };
     for (const HelloRequest& request : invalid) {
-        EXPECT_EQ(validate_hello_request(request).code(), ErrorCode::protocol_error)
+        // The sender is told it passed a bad argument; a receiver of the same
+        // bytes sees a malformed body.
+        EXPECT_EQ(request.validate().code(), ErrorCode::invalid_argument) << request.client_name;
+        EXPECT_EQ(HelloRequest::decode(request_body(request)).code(), ErrorCode::protocol_error)
             << request.client_name;
     }
 }
 
 TEST(Hello, DecodeRequestAppliesValidation) {
-    EXPECT_EQ(decode_hello_request(raw_request_body(3, 2, k16MiB, "x")).code(),
+    EXPECT_EQ(HelloRequest::decode(raw_request_body(3, 2, k16MiB, "x")).code(),
               ErrorCode::protocol_error);
-    EXPECT_EQ(decode_hello_request(raw_request_body(1, 1, 1024, "x")).code(),
+    EXPECT_EQ(HelloRequest::decode(raw_request_body(1, 1, 1024, "x")).code(),
               ErrorCode::protocol_error);
-    EXPECT_EQ(decode_hello_request(raw_request_body(1, 1, k16MiB, "tab\t")).code(),
+    EXPECT_EQ(HelloRequest::decode(raw_request_body(1, 1, k16MiB, "tab\t")).code(),
               ErrorCode::protocol_error);
 }
 
 TEST(Hello, DecodeRequestRejectsMalformedBodies) {
     const Bytes body = request_body(valid_request());
     for (std::size_t size = 0; size < body.size(); ++size) {
-        const Result<HelloRequest> decoded = decode_hello_request(ByteSpan(body).first(size));
+        const Result<HelloRequest> decoded = HelloRequest::decode(ByteSpan(body).first(size));
         ASSERT_FALSE(decoded.ok()) << size;
         EXPECT_EQ(decoded.code(), ErrorCode::protocol_error) << size;
     }
 
     const Bytes trailing = concat({body, hex({0x00})});
-    const Result<HelloRequest> with_trailing = decode_hello_request(trailing);
+    const Result<HelloRequest> with_trailing = HelloRequest::decode(trailing);
     EXPECT_EQ(with_trailing.code(), ErrorCode::protocol_error);
     EXPECT_NE(with_trailing.error().message().find("Hello request"), std::string::npos);
 
     // A name length prefix above the limit is refused before the name is read.
     const Bytes long_name =
         raw_request_body(1, 1, k16MiB, std::string(kMaxClientNameSize + 1, 'a'));
-    EXPECT_EQ(decode_hello_request(long_name).code(), ErrorCode::protocol_error);
+    EXPECT_EQ(HelloRequest::decode(long_name).code(), ErrorCode::protocol_error);
 }
 
 TEST(Hello, NegotiationPicksTheHighestCommonVersion) {
@@ -190,24 +193,33 @@ TEST(Hello, ResponseRoundTrips) {
         const Result<ResponseEnvelope> envelope = decode_response_envelope(payload);
         ASSERT_TRUE(envelope.ok());
         const Result<HelloResponse> decoded =
-            decode_hello_response(envelope->body, {.min = 1, .max = 0xFFFF});
+            HelloResponse::decode(envelope->body, {.min = 1, .max = 0xFFFF});
         ASSERT_TRUE(decoded.ok()) << decoded.error().to_string();
         EXPECT_EQ(*decoded, response);
     }
 }
 
-TEST(Hello, ResponseValidationRejectsEachBrokenRule) {
+TEST(Hello, ResponseRulesAreEnforcedOnBothSides) {
+    EXPECT_EQ((HelloResponse{.version = 0, .max_payload_size = k16MiB, .max_in_flight_requests = 1})
+                  .validate()
+                  .code(),
+              ErrorCode::invalid_argument);
+    EXPECT_EQ((HelloResponse{.version = 1, .max_payload_size = k16MiB, .max_in_flight_requests = 0})
+                  .validate()
+                  .code(),
+              ErrorCode::invalid_argument);
+
     const ProtocolVersionRange offered{.min = 1, .max = 1};
     for (const Bytes& body :
          {raw_response_body(0, k16MiB, 64), raw_response_body(1, kMinAdvertisedPayloadSize - 1, 64),
           raw_response_body(1, kMaxPayloadSize + 1, 64), raw_response_body(1, k16MiB, 0)}) {
-        EXPECT_EQ(decode_hello_response(body, offered).code(), ErrorCode::protocol_error);
+        EXPECT_EQ(HelloResponse::decode(body, offered).code(), ErrorCode::protocol_error);
     }
 }
 
 TEST(Hello, ClientRejectsAVersionItDidNotOffer) {
     const Result<HelloResponse> decoded =
-        decode_hello_response(raw_response_body(2, k16MiB, 64), {.min = 1, .max = 1});
+        HelloResponse::decode(raw_response_body(2, k16MiB, 64), {.min = 1, .max = 1});
     ASSERT_FALSE(decoded.ok());
     EXPECT_EQ(decoded.code(), ErrorCode::protocol_error);
     EXPECT_NE(decoded.error().message().find("outside the offered range 1..1"), std::string::npos);
@@ -217,11 +229,11 @@ TEST(Hello, DecodeResponseRejectsMalformedBodies) {
     const Bytes body = raw_response_body(1, k16MiB, 64);
     const ProtocolVersionRange offered{.min = 1, .max = 1};
     for (std::size_t size = 0; size < body.size(); ++size) {
-        EXPECT_EQ(decode_hello_response(ByteSpan(body).first(size), offered).code(),
+        EXPECT_EQ(HelloResponse::decode(ByteSpan(body).first(size), offered).code(),
                   ErrorCode::protocol_error)
             << size;
     }
-    EXPECT_EQ(decode_hello_response(concat({body, hex({0x00})}), offered).code(),
+    EXPECT_EQ(HelloResponse::decode(concat({body, hex({0x00})}), offered).code(),
               ErrorCode::protocol_error);
 }
 
@@ -251,16 +263,16 @@ void run_hello(HelloExchange& exchange, const HelloRequest& request,
 
     Bytes response_payload;
     ByteWriter w(response_payload);
-    const Result<HelloRequest> hello = decode_hello_request(received->payload);
+    const Result<HelloRequest> hello = HelloRequest::decode(received->payload);
     ASSERT_TRUE(hello.ok());
     const Result<std::uint16_t> version =
         negotiate_protocol_version(hello->versions, server_versions);
     if (version.ok()) {
         encode_ok_envelope(w);
-        encode_hello_response({.version = *version,
-                               .max_payload_size = server_payload_limit,
-                               .max_in_flight_requests = 64},
-                              w);
+        const HelloResponse response{.version = *version,
+                                     .max_payload_size = server_payload_limit,
+                                     .max_in_flight_requests = 64};
+        response.encode(w);
         exchange.server_decoder.set_max_payload_size(server_payload_limit);
     } else {
         encode_error_envelope(version.error(), w);
@@ -280,7 +292,7 @@ void run_hello(HelloExchange& exchange, const HelloRequest& request,
         exchange.client_outcome = envelope->status.error();
         return;
     }
-    exchange.client_outcome = decode_hello_response(envelope->body, request.versions);
+    exchange.client_outcome = HelloResponse::decode(envelope->body, request.versions);
     if (exchange.client_outcome.ok()) {
         exchange.client_decoder.set_max_payload_size(request.max_payload_size);
     }

@@ -1,4 +1,5 @@
 add_library(rivet_protocol STATIC
+  body_codec.cpp
   envelope.cpp
   frame.cpp
   frame_decoder.cpp
