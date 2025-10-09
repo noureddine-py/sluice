@@ -38,11 +38,15 @@ rivet_add_gtest(rivet_catalog_test
 rivet_add_gtest(rivet_protocol_test
   LABEL unit
   SOURCES
+    protocol/allocation_probe.cpp
+    protocol/auth_messages_test.cpp
     protocol/body_codec_test.cpp
     protocol/envelope_test.cpp
     protocol/frame_decoder_test.cpp
     protocol/frame_test.cpp
     protocol/hello_test.cpp
+    protocol/message_samples.cpp
+    protocol/status_messages_test.cpp
   LIBS rivet_protocol)
 
 rivet_add_gtest(rivet_consumer_test

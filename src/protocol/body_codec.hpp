@@ -84,6 +84,9 @@ template <typename Range, typename Key>
 
 // ---- Decoding: readers are created with protocol_error, and so are these errors. ----
 
+// The encoded size of an empty string16: the smallest element of a string list.
+inline constexpr std::size_t kMinStringSize = sizeof(std::uint16_t);
+
 [[nodiscard]] Result<std::string> read_string(ByteReader& in, std::size_t max_size);
 
 template <typename Enum>

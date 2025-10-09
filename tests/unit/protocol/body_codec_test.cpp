@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include "allocation_probe.hpp"
 #include "base/bytes.hpp"
 #include "frame_builders.hpp"
 
@@ -54,6 +55,24 @@ TEST(BodyCodec, ReadCountRejectsCountsTheRemainingBytesCannotHold) {
         EXPECT_EQ(count.code(), ErrorCode::protocol_error);
         EXPECT_NE(count.error().message().find("cannot fit"), std::string::npos);
     }
+}
+
+TEST(BodyCodec, HostileListCountsAreRejectedBeforeAllocating) {
+    {
+        // Positive control: a direct call, which unlike a new-expression the
+        // compiler may not elide, is seen by the probe.
+        const test::LargestAllocation probe;
+        void* p = ::operator new(4096);
+        ::operator delete(p);
+        ASSERT_GE(probe.bytes(), 4096U);
+    }
+    const Bytes body = with_count(std::numeric_limits<std::uint32_t>::max(), 64);
+    ByteReader in(body, ErrorCode::protocol_error);
+    const test::LargestAllocation probe;
+    const Result<std::vector<std::uint64_t>> list = body::read_list<std::uint64_t>(
+        in, std::numeric_limits<std::uint32_t>::max(), 8, [](ByteReader& r) { return r.u64(); });
+    EXPECT_EQ(list.code(), ErrorCode::protocol_error);
+    EXPECT_LT(probe.bytes(), 512U);
 }
 
 TEST(BodyCodec, ListsRoundTrip) {

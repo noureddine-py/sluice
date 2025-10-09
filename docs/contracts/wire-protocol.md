@@ -335,7 +335,7 @@ Values are stable. Gaps are reserved for growth within each group.
 | --- | --- | --- | --- | --- |
 | 0 | — | — | — | Never assigned. |
 | 1 | Hello | client | Yes; must be first | Section 8 |
-| 2 | Authenticate | client | Yes | Specified in a later revision |
+| 2 | Authenticate | client | Yes | Section 12.1 |
 | 3 | Goodbye | server (unsolicited) | — | Section 7.2 |
 | 10 | CreateTopic | client | No | Specified in a later revision |
 | 11 | DeleteTopic | client | No | Specified in a later revision |
@@ -349,7 +349,7 @@ Values are stable. Gaps are reserved for growth within each group.
 | 32 | CommitOffsets | client | No | Specified in a later revision |
 | 33 | FetchCommittedOffsets | client | No | Specified in a later revision |
 | 34 | LeaveGroup | client | No | Specified in a later revision |
-| 40 | ServerStatus | client | No | Specified in a later revision |
+| 40 | ServerStatus | client | No | Section 12.5 |
 
 ## 11. Error handling summary
 
@@ -376,7 +376,55 @@ The server applies these checks in the order listed:
 well-formed body with unacceptable values is a request-level error and does
 not affect the connection.
 
-## 12. Implementation
+## 12. Message bodies
+
+Each subsection gives the request body and the body of a successful
+response, in field order. Field types and the meaning of `name`, `optional`,
+`list` and `set` are defined in section 2. Every limit stated here is an
+encoding rule (section 2.1). A failed request's response carries only the
+envelope (section 7.1).
+
+Error responses never carry a body. Some contracts say an error "reports" a
+value: `offset_out_of_range` reports the log start offset and high watermark
+(`delivery.md` section 11), and `rebalance_required` reports the current
+generation (`consumer-groups.md` section 3). In those cases the value appears
+in the error message for people to read, and clients obtain it
+programmatically with ListOffsets or JoinGroup.
+
+### 12.1 Authenticate (type 2)
+
+Request:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `mechanism` | `string16` | At most 32 bytes. `token` is the only mechanism in release 0.1. |
+| `credential` | `bytes32` | At most 1,024 bytes. Secret: never logged and never echoed in an error message. |
+
+Response:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `principal` | `string16` | At most 256 bytes. The identity the credential authenticated. |
+
+A mechanism the server does not offer fails with `unsupported`. A credential
+it does not accept fails with `unauthenticated`. Both keep the connection
+open; the server MAY close a connection after repeated failures.
+
+### 12.5 ServerStatus (type 40)
+
+The request body is empty.
+
+Response:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `server_version` | `string16` | At most 64 bytes, for example `rivetd 0.1.0`. |
+| `incarnation` | `u64` | The server incarnation (`metadata.md`). |
+| `uptime_ms` | `u64` | Milliseconds since the server started. |
+| `ready` | `bool` | Whether the server reports ready. |
+| `not_ready_reasons` | `list<string16>` | At most 64 entries of at most 256 bytes each. Empty exactly when `ready` is 1. |
+
+## 13. Implementation
 
 | File | Contents |
 | --- | --- |
@@ -385,3 +433,5 @@ not affect the connection.
 | `src/protocol/envelope.hpp` | Response envelope codec (section 7). |
 | `src/protocol/body_codec.hpp` | Field encodings of section 2 and the codec shape every message body follows. |
 | `src/protocol/hello.hpp` | Hello codecs and version negotiation (section 8). |
+| `src/protocol/auth_messages.hpp` | Authenticate (section 12.1). |
+| `src/protocol/status_messages.hpp` | ServerStatus (section 12.5). |
