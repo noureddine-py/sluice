@@ -20,7 +20,7 @@ inline constexpr std::size_t kMaxCredentialSize = 1024;
 inline constexpr std::size_t kMaxPrincipalSize = 256;
 
 struct AuthenticateResponse {
-    std::string principal;  // the identity the credential authenticated
+    std::string principal{};  // the identity the credential authenticated
 
     [[nodiscard]] Status validate() const;
     void encode(ByteWriter& out) const;
@@ -33,10 +33,10 @@ struct AuthenticateRequest {
     static constexpr MessageType kType = MessageType::authenticate;
     using Response = AuthenticateResponse;
 
-    std::string mechanism;  // kTokenMechanism is the only one in release 0.1
+    std::string mechanism{};  // kTokenMechanism is the only one in release 0.1
     // Secret: never log it or put it in an error. Validation and decoding
     // report only its size.
-    Bytes credential;
+    Bytes credential{};
 
     [[nodiscard]] Status validate() const;
     void encode(ByteWriter& out) const;

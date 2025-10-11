@@ -47,6 +47,7 @@ rivet_add_gtest(rivet_protocol_test
     protocol/hello_test.cpp
     protocol/message_samples.cpp
     protocol/status_messages_test.cpp
+    protocol/topic_messages_test.cpp
   LIBS rivet_protocol)
 
 rivet_add_gtest(rivet_consumer_test

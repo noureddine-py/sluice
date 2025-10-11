@@ -337,10 +337,10 @@ Values are stable. Gaps are reserved for growth within each group.
 | 1 | Hello | client | Yes; must be first | Section 8 |
 | 2 | Authenticate | client | Yes | Section 12.1 |
 | 3 | Goodbye | server (unsolicited) | — | Section 7.2 |
-| 10 | CreateTopic | client | No | Specified in a later revision |
-| 11 | DeleteTopic | client | No | Specified in a later revision |
-| 12 | DescribeTopic | client | No | Specified in a later revision |
-| 13 | ListTopics | client | No | Specified in a later revision |
+| 10 | CreateTopic | client | No | Section 12.2 |
+| 11 | DeleteTopic | client | No | Section 12.2 |
+| 12 | DescribeTopic | client | No | Section 12.2 |
+| 13 | ListTopics | client | No | Section 12.2 |
 | 20 | Publish | client | No | Specified in a later revision |
 | 21 | Fetch | client | No | Specified in a later revision |
 | 22 | ListOffsets | client | No | Specified in a later revision |
@@ -410,6 +410,72 @@ A mechanism the server does not offer fails with `unsupported`. A credential
 it does not accept fails with `unauthenticated`. Both keep the connection
 open; the server MAY close a connection after repeated failures.
 
+### 12.2 Topic administration
+
+These messages name topics by `name`. The server maps the wire
+configuration below to the catalog's (`metadata.md`) and checks its value
+rules: name syntax, partition count, and configuration ranges, all failing
+with `invalid_argument`.
+
+**Topic configuration** (effective values):
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `durability` | `u8` enum | 1 `fsync`, 2 `os-buffered` (`delivery.md` section 4). |
+| `retention_ms` | `i64` | -1 (unlimited) or positive. |
+| `retention_bytes` | `i64` | -1 (unlimited) or positive. |
+| `segment_bytes` | `u64` | |
+| `segment_ms` | `i64` | |
+| `max_batch_bytes` | `u32` | |
+
+**Configuration overrides** are the same six fields in the same order, each
+an `optional`. An absent field takes the server's default.
+
+**Topic description**, the response body of CreateTopic and DescribeTopic:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `topic_id` | `u64` | Informational; requests always use names. |
+| `name` | `name` | |
+| `config` | topic configuration | The effective configuration. |
+| `partitions` | `list<partition status>` | At most 1,024. Entry *i* describes partition *i*. |
+
+Partition status:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `index` | `u32` | Equal to the entry's position in the list. |
+| `log_start_offset` | `u64` | At most `high_watermark`. |
+| `high_watermark` | `u64` | |
+| `state` | `u8` enum | 1 `healthy`, 2 `failed` (`delivery.md` section 10). |
+| `size_bytes` | `u64` | Bytes on disk. |
+
+**CreateTopic (type 10).** Request: `name` (`name`), `partitions` (`u32`),
+`config` (configuration overrides). Response: topic description.
+
+**DeleteTopic (type 11).** Request: `name` (`name`). Response: empty body.
+
+**DescribeTopic (type 12).** Request: `name` (`name`). Response: topic
+description.
+
+**ListTopics (type 13).** Request:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `prefix` | `string16` | At most 200 bytes. Only names that start with it; empty matches every name. |
+| `start_after` | `string16` | At most 200 bytes. Only names that sort after it; empty starts at the beginning. |
+
+Response:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `more` | `bool` | More names match after the last one listed. Only when `topics` is not empty. |
+| `topics` | `set<topic summary>` by `name` | At most 10,000. |
+
+A topic summary is `name` (`name`), `topic_id` (`u64`), `partitions`
+(`u32`). To page through a larger listing, repeat the request with
+`start_after` set to the last name received until `more` is 0.
+
 ### 12.5 ServerStatus (type 40)
 
 The request body is empty.
@@ -434,4 +500,5 @@ Response:
 | `src/protocol/body_codec.hpp` | Field encodings of section 2 and the codec shape every message body follows. |
 | `src/protocol/hello.hpp` | Hello codecs and version negotiation (section 8). |
 | `src/protocol/auth_messages.hpp` | Authenticate (section 12.1). |
+| `src/protocol/topic_messages.hpp` | Topic administration (section 12.2). |
 | `src/protocol/status_messages.hpp` | ServerStatus (section 12.5). |

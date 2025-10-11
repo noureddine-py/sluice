@@ -20,11 +20,11 @@ inline constexpr std::size_t kMaxNotReadyReasons = 64;
 inline constexpr std::size_t kMaxNotReadyReasonSize = 256;
 
 struct ServerStatusResponse {
-    std::string server_version;  // e.g. "rivetd 0.1.0"
+    std::string server_version{};  // e.g. "rivetd 0.1.0"
     std::uint64_t incarnation = 0;
     std::uint64_t uptime_ms = 0;
     bool ready = false;
-    std::vector<std::string> not_ready_reasons;  // empty exactly when ready
+    std::vector<std::string> not_ready_reasons{};  // empty exactly when ready
 
     [[nodiscard]] Status validate() const;
     void encode(ByteWriter& out) const;
