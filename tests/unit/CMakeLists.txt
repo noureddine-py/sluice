@@ -46,6 +46,7 @@ rivet_add_gtest(rivet_protocol_test
     protocol/frame_test.cpp
     protocol/hello_test.cpp
     protocol/message_samples.cpp
+    protocol/partition_messages_test.cpp
     protocol/status_messages_test.cpp
     protocol/topic_messages_test.cpp
   LIBS rivet_protocol)

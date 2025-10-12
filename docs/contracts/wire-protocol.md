@@ -341,9 +341,9 @@ Values are stable. Gaps are reserved for growth within each group.
 | 11 | DeleteTopic | client | No | Section 12.2 |
 | 12 | DescribeTopic | client | No | Section 12.2 |
 | 13 | ListTopics | client | No | Section 12.2 |
-| 20 | Publish | client | No | Specified in a later revision |
-| 21 | Fetch | client | No | Specified in a later revision |
-| 22 | ListOffsets | client | No | Specified in a later revision |
+| 20 | Publish | client | No | Section 12.3 |
+| 21 | Fetch | client | No | Section 12.3 |
+| 22 | ListOffsets | client | No | Section 12.3 |
 | 30 | JoinGroup | client | No | Specified in a later revision |
 | 31 | Heartbeat | client | No | Specified in a later revision |
 | 32 | CommitOffsets | client | No | Specified in a later revision |
@@ -369,6 +369,7 @@ The server applies these checks in the order listed:
 | Unknown message type | dispatcher | response `unsupported` | kept |
 | Not authenticated | dispatcher | response `unauthenticated` | kept |
 | Malformed body (section 9 rule 4) | handler | response `protocol_error` | closed |
+| Publish batch fails validation (section 12.3) | handler | response with the validation's code | kept |
 | A semantically invalid request (bad topic name, unknown topic, ...) | handler | response with the request's error code | kept |
 | Orderly shutdown | server | Goodbye `unavailable` | closed |
 
@@ -476,6 +477,78 @@ A topic summary is `name` (`name`), `topic_id` (`u64`), `partitions`
 (`u32`). To page through a larger listing, repeat the request with
 `start_after` set to the last name received until `more` is 0.
 
+### 12.3 Publish, Fetch and ListOffsets
+
+Each request names one partition with `topic` (`name`) and `partition`
+(`u32`). An unknown topic or partition fails with `unknown_topic` or
+`unknown_partition`.
+
+**Publish (type 20).** Request:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `topic` | `name` | |
+| `partition` | `u32` | |
+| `batch` | `bytes32` | One record batch (`storage-format.md`); not empty. The frame bounds its size. The codec checks only that it is present. |
+
+Response:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `base_offset` | `u64` | Record *i* of the batch has offset `base_offset + i`. |
+| `record_count` | `u32` | At least 1; `base_offset + record_count` does not overflow. |
+| `ack_level` | `u8` enum | The level reached: 1 `written`, 2 `durable` (`delivery.md` section 4). |
+
+The server validates the batch with `record::validate_batch` before anything
+changes (`delivery.md` section 5). A batch that fails fails only its request,
+with the code the validation reports: `protocol_error` for a malformed or
+corrupt batch, `record_too_large` for a limit, `unsupported_format` for an
+unknown batch version. The batch's own framing is independent of the stream's,
+so the connection stays open.
+
+**Fetch (type 21).** Request:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `topic` | `name` | |
+| `partition` | `u32` | |
+| `offset` | `u64` | The first offset wanted. |
+| `max_bytes` | `u32` | Byte budget for the batches (`delivery.md` section 11). |
+| `max_wait_ms` | `u32` | At most 30,000. How long to wait when `offset` equals the high watermark. |
+
+Response:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `log_start_offset` | `u64` | At most `high_watermark`. |
+| `high_watermark` | `u64` | |
+| `batches` | `bytes32` | Whole batches, concatenated; may be empty. The first batch may begin before `offset`, and the client skips the records before it. |
+
+A fetch outside `[log_start_offset, high_watermark]` fails with
+`offset_out_of_range`. The client learns the current bounds with
+ListOffsets.
+
+**ListOffsets (type 22).** Request:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `topic` | `name` | |
+| `partition` | `u32` | |
+| `query` | `u8` enum | 1 `earliest` (log start offset), 2 `latest` (high watermark), 3 `timestamp`. |
+| `timestamp_ms` | `i64` | Present only when `query` is 3. |
+
+Response:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `offset` | `optional<u64>` | The answer. Absent only when no visible record has a timestamp at or after `timestamp_ms`. |
+| `log_start_offset` | `u64` | At most `high_watermark`. |
+| `high_watermark` | `u64` | |
+
+`log_start_offset` and `high_watermark` come from one snapshot of the
+partition. `offset` may come from a different one, so a receiver does not
+check it against them.
+
 ### 12.5 ServerStatus (type 40)
 
 The request body is empty.
@@ -501,4 +574,5 @@ Response:
 | `src/protocol/hello.hpp` | Hello codecs and version negotiation (section 8). |
 | `src/protocol/auth_messages.hpp` | Authenticate (section 12.1). |
 | `src/protocol/topic_messages.hpp` | Topic administration (section 12.2). |
+| `src/protocol/partition_messages.hpp` | Publish, Fetch and ListOffsets (section 12.3). |
 | `src/protocol/status_messages.hpp` | ServerStatus (section 12.5). |
