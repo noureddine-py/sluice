@@ -28,8 +28,6 @@ enum class PartitionState : std::uint8_t { healthy = 1, failed = 2 };
 // Retention fields hold kUnlimited or a positive value.
 inline constexpr std::int64_t kUnlimited = -1;
 
-// Equal to catalog::kMaxPartitionsPerTopic; bounds partition lists.
-inline constexpr std::size_t kMaxPartitionsPerTopic = 1024;
 inline constexpr std::size_t kMaxListedTopics = 10'000;
 
 // A topic's effective configuration (metadata.md, "topic config"). Ranges

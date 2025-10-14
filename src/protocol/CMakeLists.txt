@@ -4,6 +4,7 @@ add_library(rivet_protocol STATIC
   envelope.cpp
   frame.cpp
   frame_decoder.cpp
+  group_messages.cpp
   hello.cpp
   partition_messages.cpp
   status_messages.cpp

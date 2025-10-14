@@ -1,10 +1,9 @@
 # Wire protocol
 
-Status: normative for release 0.1. This revision specifies the frame layer,
-the response envelope, the Hello exchange, Goodbye and the message-type
-registry. Every other message body is *specified in a later revision*. Code
-that disagrees with this document is a defect in one of the two; fix whichever
-is wrong and keep them in step.
+Status: normative for release 0.1. This document specifies the frame layer,
+the response envelope, the Hello exchange, Goodbye, the message-type registry
+and every message body. Code that disagrees with it is a defect in one of the
+two; fix whichever is wrong and keep them in step.
 
 "MUST", "MUST NOT", "SHOULD" and "MAY" are used in the RFC 2119 sense. The
 *client* opens the connection (the SDK or a tool); the *server* is `rivetd`.
@@ -287,8 +286,7 @@ The client checks the response body against the same rules, including that
 `version` is within the range it offered. A violation is a protocol error and
 the client closes the connection.
 
-Protocol version 1 is defined by this document and its later revisions for
-release 0.1.
+Protocol version 1 is the protocol this document defines.
 
 ## 9. Compatibility
 
@@ -344,11 +342,11 @@ Values are stable. Gaps are reserved for growth within each group.
 | 20 | Publish | client | No | Section 12.3 |
 | 21 | Fetch | client | No | Section 12.3 |
 | 22 | ListOffsets | client | No | Section 12.3 |
-| 30 | JoinGroup | client | No | Specified in a later revision |
-| 31 | Heartbeat | client | No | Specified in a later revision |
-| 32 | CommitOffsets | client | No | Specified in a later revision |
-| 33 | FetchCommittedOffsets | client | No | Specified in a later revision |
-| 34 | LeaveGroup | client | No | Specified in a later revision |
+| 30 | JoinGroup | client | No | Section 12.4 |
+| 31 | Heartbeat | client | No | Section 12.4 |
+| 32 | CommitOffsets | client | No | Section 12.4 |
+| 33 | FetchCommittedOffsets | client | No | Section 12.4 |
+| 34 | LeaveGroup | client | No | Section 12.4 |
 | 40 | ServerStatus | client | No | Section 12.5 |
 
 ## 11. Error handling summary
@@ -549,6 +547,70 @@ Response:
 partition. `offset` may come from a different one, so a receiver does not
 check it against them.
 
+### 12.4 Consumer groups
+
+Semantics are in `consumer-groups.md`. Groups and topics are named with
+`name`. `member_id` is a `string16` of at most 64 bytes. The coordinator
+checks its value rules (session timeout range, membership and subscription
+limits, fencing) and fails the request with the codes that contract gives.
+
+**JoinGroup (type 30).** Request:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `group` | `name` | |
+| `member_id` | `string16` | At most 64 bytes; empty to join as a new member. |
+| `session_timeout_ms` | `u32` | The requested lease. |
+| `topics` | `set<name>` | At most 1,000. The coordinator's limit of 100 applies first and fails with `resource_exhausted`. |
+
+Response:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `member_id` | `string16` | 1 to 64 bytes. |
+| `generation` | `u64` | Not 0, which only manual commits use. |
+| `session_timeout_ms` | `u32` | The lease granted. |
+| `assignment` | `set<topic assignment>` by `topic` | At most 1,000. |
+
+A topic assignment is `topic` (`name`) followed by `partitions`, a
+`set<u32>` of at most 1,024 partition indexes. It may be empty.
+
+**Heartbeat (type 31).** Request: `group` (`name`), `member_id`, `generation`
+(`u64`). Response: empty body.
+
+**CommitOffsets (type 32).** Request:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `group` | `name` | |
+| `member_id` | `string16` | At most 64 bytes. Empty, with `generation` 0, for a manual commit. |
+| `generation` | `u64` | |
+| `entries` | `set<commit entry>` by (`topic`, `partition`) | At most 10,000. |
+
+A commit entry is `topic` (`name`), `partition` (`u32`), `offset` (`u64`,
+the next offset to read) and `metadata` (`string16` of at most 1,024 bytes,
+opaque to the server). Response: empty body. A rejected commit changes
+nothing (`consumer-groups.md` section 4).
+
+**FetchCommittedOffsets (type 33).** Request: `group` (`name`) and
+`partitions`, a `set` of (`topic` `name`, `partition` `u32`) by (`topic`,
+`partition`) with at most 10,000 entries. An empty set asks for every
+position the group has committed; if there are more than 10,000, the
+request fails with `resource_exhausted` and the client must name the
+partitions it wants.
+
+Response: `entries`, a `set` by (`topic`, `partition`) of at most 10,000:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `topic` | `name` | |
+| `partition` | `u32` | |
+| `offset` | `optional<u64>` | Absent if the group has never committed this partition. |
+| `metadata` | `string16` | At most 1,024 bytes; empty when `offset` is absent. |
+
+**LeaveGroup (type 34).** Request: `group` (`name`), `member_id`. Response:
+empty body.
+
 ### 12.5 ServerStatus (type 40)
 
 The request body is empty.
@@ -575,4 +637,5 @@ Response:
 | `src/protocol/auth_messages.hpp` | Authenticate (section 12.1). |
 | `src/protocol/topic_messages.hpp` | Topic administration (section 12.2). |
 | `src/protocol/partition_messages.hpp` | Publish, Fetch and ListOffsets (section 12.3). |
+| `src/protocol/group_messages.hpp` | Consumer groups (section 12.4). |
 | `src/protocol/status_messages.hpp` | ServerStatus (section 12.5). |

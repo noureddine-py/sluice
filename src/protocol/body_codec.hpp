@@ -39,6 +39,10 @@ namespace rivet::protocol {
 // Only the length is a wire rule; name syntax is checked by the server.
 inline constexpr std::size_t kMaxNameSize = 200;
 
+// Bounds every list of partitions of one topic. Equal to
+// catalog::kMaxPartitionsPerTopic, with the same agreement check.
+inline constexpr std::size_t kMaxPartitionsPerTopic = 1024;
+
 // The body of a successful response that carries nothing (DeleteTopic,
 // Heartbeat, CommitOffsets, LeaveGroup).
 struct EmptyResponse {
