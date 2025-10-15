@@ -70,3 +70,9 @@ rivet_add_gtest(rivet_broker_test
     broker/broker_test.cpp
     broker/partition_worker_test.cpp
   LIBS rivet_broker rivet_test_support)
+
+rivet_add_gtest(rivet_observability_test
+  LABEL unit
+  SOURCES
+    observability/log_test.cpp
+  LIBS rivet_observability)
