@@ -76,3 +76,10 @@ rivet_add_gtest(rivet_observability_test
   SOURCES
     observability/log_test.cpp
   LIBS rivet_observability)
+
+rivet_add_gtest(rivet_config_test
+  LABEL unit
+  SOURCES
+    config/config_test.cpp
+  LIBS rivet_config)
+target_compile_definitions(rivet_config_test PRIVATE RIVET_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
