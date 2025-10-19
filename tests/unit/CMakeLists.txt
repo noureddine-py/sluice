@@ -75,6 +75,7 @@ rivet_add_gtest(rivet_observability_test
   LABEL unit
   SOURCES
     observability/log_test.cpp
+    observability/metrics_test.cpp
   LIBS rivet_observability)
 
 rivet_add_gtest(rivet_config_test
