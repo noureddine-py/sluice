@@ -74,6 +74,7 @@ rivet_add_gtest(rivet_broker_test
 rivet_add_gtest(rivet_observability_test
   LABEL unit
   SOURCES
+    observability/http_endpoint_test.cpp
     observability/log_test.cpp
     observability/metrics_test.cpp
   LIBS rivet_observability)
