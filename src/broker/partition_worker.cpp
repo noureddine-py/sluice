@@ -65,6 +65,7 @@ asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(Bytes batch
     }
     Result<storage::AppendResult> appended = log_->append(batch, header);
     if (!appended.ok()) {
+        counters_.append_errors.fetch_add(1, std::memory_order_relaxed);
         co_return std::move(appended).error();
     }
     AppendAck ack{.base_offset = appended->base_offset,
@@ -72,6 +73,7 @@ asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(Bytes batch
                   .level = appended->visible ? AckLevel::written : AckLevel::durable};
     if (appended->visible) {
         notifier_.notify(log_->offsets().high_watermark);
+        counters_.acks_written.fetch_add(1, std::memory_order_relaxed);
         co_return ack;
     }
 
@@ -95,6 +97,7 @@ asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(Bytes batch
                              "batch at offset {} was written but its sync failed: {}",
                              ack.base_offset, sync_error_);
     }
+    counters_.acks_durable.fetch_add(1, std::memory_order_relaxed);
     co_return ack;
 }
 
@@ -102,7 +105,9 @@ void PartitionWorker::run_sync() {
     sync_scheduled_ = false;
     const std::uint64_t epoch = ++started_sync_epoch_;
     if (!failed_sync_epoch_) {
+        counters_.syncs.fetch_add(1, std::memory_order_relaxed);
         if (Status synced = log_->sync(); !synced.ok()) {
+            counters_.sync_failures.fetch_add(1, std::memory_order_relaxed);
             failed_sync_epoch_ = epoch;
             sync_error_ = synced.error().message();
         }
@@ -158,6 +163,10 @@ asio::awaitable<MaintenanceReport> PartitionWorker::run_maintenance() {
         removed.ok()) {
         report.segments_removed = removed->segments_removed;
         report.bytes_removed = removed->bytes_removed;
+        counters_.retention_segments_removed.fetch_add(removed->segments_removed,
+                                                       std::memory_order_relaxed);
+        counters_.retention_bytes_removed.fetch_add(removed->bytes_removed,
+                                                    std::memory_order_relaxed);
         report.errors.insert(report.errors.end(), removed->errors.begin(), removed->errors.end());
     } else {
         report.errors.push_back(removed.error().to_string());

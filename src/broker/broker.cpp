@@ -500,6 +500,110 @@ std::optional<consumer::GroupDescription> Broker::describe_group(std::string_vie
     return coordinator_->describe(group);
 }
 
+void Broker::collect_metrics(obs::MetricsWriter& out) const {
+    struct TopicTotals {
+        double size = 0, failed = 0, pending_appends = 0, pending_bytes = 0, acks_durable = 0,
+               acks_written = 0, append_errors = 0, syncs = 0, sync_failures = 0,
+               retention_segments = 0, retention_bytes = 0;
+    };
+    std::map<std::string, TopicTotals> totals;
+    std::map<std::uint64_t, std::pair<std::string, std::vector<std::uint64_t>>> hwms;
+    {
+        const std::shared_lock lock(topics_mu_);
+        for (const auto& [name, runtime] : topics_) {
+            if (runtime->deleting.load()) {
+                continue;
+            }
+            TopicTotals& t = totals[name];
+            auto& [topic_name, partition_hwms] = hwms[runtime->info.id];
+            topic_name = name;
+            for (const auto& worker : runtime->partitions) {
+                const storage::PartitionLog& log = worker->log();
+                const PartitionCounters& c = worker->counters();
+                const auto relaxed = [](const std::atomic<std::uint64_t>& a) {
+                    return static_cast<double>(a.load(std::memory_order_relaxed));
+                };
+                t.size += static_cast<double>(log.size_bytes());
+                t.failed += log.state() == storage::PartitionState::failed ? 1 : 0;
+                t.pending_appends += static_cast<double>(worker->pending_appends());
+                t.pending_bytes += static_cast<double>(worker->pending_bytes());
+                t.acks_durable += relaxed(c.acks_durable);
+                t.acks_written += relaxed(c.acks_written);
+                t.append_errors += relaxed(c.append_errors);
+                t.syncs += relaxed(c.syncs);
+                t.sync_failures += relaxed(c.sync_failures);
+                t.retention_segments += relaxed(c.retention_segments_removed);
+                t.retention_bytes += relaxed(c.retention_bytes_removed);
+                partition_hwms.push_back(log.offsets().high_watermark);
+            }
+        }
+    }
+    // One family at a time, as the exposition format requires.
+    const auto each = [&](std::string_view metric, std::string_view help, bool counter,
+                          double TopicTotals::*field) {
+        for (const auto& [name, t] : totals) {
+            const obs::Labels labels{{"topic", name}};
+            if (counter) {
+                out.counter(metric, help, labels, t.*field);
+            } else {
+                out.gauge(metric, help, labels, t.*field);
+            }
+        }
+    };
+    each("rivet_topic_size_bytes", "Bytes stored for the topic across partitions", false,
+         &TopicTotals::size);
+    each("rivet_topic_failed_partitions", "Partitions of the topic in the failed state", false,
+         &TopicTotals::failed);
+    each("rivet_topic_pending_appends", "Appends admitted but not yet acknowledged", false,
+         &TopicTotals::pending_appends);
+    each("rivet_topic_pending_append_bytes", "Batch bytes admitted but not yet acknowledged", false,
+         &TopicTotals::pending_bytes);
+    each("rivet_publish_acks_durable_total", "Batches acknowledged after fdatasync", true,
+         &TopicTotals::acks_durable);
+    each("rivet_publish_acks_written_total", "Batches acknowledged after write (os-buffered)", true,
+         &TopicTotals::acks_written);
+    each("rivet_append_errors_total", "Appends that failed before acknowledgement", true,
+         &TopicTotals::append_errors);
+    each("rivet_storage_syncs_total", "fdatasync calls issued for appends", true,
+         &TopicTotals::syncs);
+    each("rivet_storage_sync_failures_total", "fdatasync calls that failed", true,
+         &TopicTotals::sync_failures);
+    each("rivet_retention_segments_removed_total", "Segments removed by retention", true,
+         &TopicTotals::retention_segments);
+    each("rivet_retention_bytes_removed_total", "Bytes removed by retention", true,
+         &TopicTotals::retention_bytes);
+
+    // Consumer lag: per (group, topic), the sum over committed partitions of
+    // high watermark minus committed position.
+    std::map<std::pair<std::string, std::string>, double> lag;
+    const catalog::CatalogState catalog_state = catalog_->state_copy();
+    for (const auto& [key, position] : catalog_state.positions) {
+        const auto topic = hwms.find(key.topic_id);
+        if (topic == hwms.end() || key.partition >= topic->second.second.size()) {
+            continue;
+        }
+        const std::uint64_t hwm = topic->second.second[key.partition];
+        const auto entry = std::pair{key.group, topic->second.first};
+        if (!lag.contains(entry) && lag.size() >= kMaxLagSeries) {
+            continue;
+        }
+        lag[entry] += hwm > position.offset ? static_cast<double>(hwm - position.offset) : 0.0;
+    }
+    for (const auto& [entry, value] : lag) {
+        out.gauge("rivet_consumer_group_lag_records",
+                  "Records between committed positions and the high watermark",
+                  {{"group", entry.first}, {"topic", entry.second}}, value);
+    }
+    const HealthReport h = health();
+    out.gauge("rivet_ready", "1 if the server is ready to serve", {}, h.ready ? 1 : 0);
+    out.gauge("rivet_group_members", "Live consumer-group members", {},
+              static_cast<double>(h.group_members));
+    out.gauge("rivet_catalog_failed", "1 if the metadata catalog is unavailable", {},
+              catalog_->failed() ? 1 : 0);
+    out.gauge("rivet_incarnation", "Server incarnation number", {},
+              static_cast<double>(h.incarnation));
+}
+
 std::uint64_t Broker::incarnation() const {
     return catalog_->incarnation();
 }

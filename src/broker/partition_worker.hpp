@@ -61,6 +61,18 @@ struct PartitionWorkerOptions {
     storage::RetentionPolicy retention;
 };
 
+// Cumulative per-partition counters, read by the metrics collector. Relaxed
+// atomics: each is independent and only ever increases.
+struct PartitionCounters {
+    std::atomic<std::uint64_t> acks_durable{0};
+    std::atomic<std::uint64_t> acks_written{0};
+    std::atomic<std::uint64_t> append_errors{0};
+    std::atomic<std::uint64_t> syncs{0};
+    std::atomic<std::uint64_t> sync_failures{0};
+    std::atomic<std::uint64_t> retention_segments_removed{0};
+    std::atomic<std::uint64_t> retention_bytes_removed{0};
+};
+
 struct MaintenanceReport {
     std::size_t segments_removed = 0;
     std::uint64_t bytes_removed = 0;
@@ -110,6 +122,8 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
     [[nodiscard]] DataNotifier& notifier() noexcept { return notifier_; }
     [[nodiscard]] Executor pool() const noexcept { return pool_; }
     [[nodiscard]] std::size_t pending_appends() const noexcept { return pending_appends_.load(); }
+    [[nodiscard]] std::size_t pending_bytes() const noexcept { return pending_bytes_.load(); }
+    [[nodiscard]] const PartitionCounters& counters() const noexcept { return counters_; }
     void set_retention(const storage::RetentionPolicy& retention);
 
   private:
@@ -127,6 +141,7 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
 
     std::atomic<std::size_t> pending_appends_{0};
     std::atomic<std::size_t> pending_bytes_{0};
+    PartitionCounters counters_;
 
     // Strand-only state.
     asio::steady_timer sync_signal_;

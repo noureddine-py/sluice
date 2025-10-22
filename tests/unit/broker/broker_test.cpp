@@ -7,6 +7,7 @@
 #include <asio/use_future.hpp>
 #include <gtest/gtest.h>
 
+#include "observability/metrics.hpp"
 #include "support/batches.hpp"
 #include "support/temp_dir.hpp"
 
@@ -259,6 +260,29 @@ TEST_F(BrokerTest, HealthReportsFailedPartitions) {
     EXPECT_NE(h.not_ready_reasons[0].find("t/1"), std::string::npos);
     EXPECT_EQ(publish("t", 1, 1).code(), ErrorCode::partition_unavailable);
     EXPECT_TRUE(publish("t", 0, 1).ok()) << "other partitions keep serving";
+}
+
+TEST_F(BrokerTest, MetricsReportAcksSyncsAndConsumerLag) {
+    create("t", 2);
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(publish("t", 0, 4).ok());
+    }
+    ASSERT_TRUE(publish("t", 1, 5).ok());
+    ASSERT_TRUE(run(broker_->commit_offsets("g", "", 0, {{"t", 0, 2, ""}})).ok())
+        << "manual commit into an empty group";
+    obs::MetricsRegistry registry;
+    registry.add_collector([this](obs::MetricsWriter& w) { broker_->collect_metrics(w); });
+    const std::string text = registry.render_prometheus();
+    const auto has = [&](const std::string& line) {
+        return text.find(line + "\n") != std::string::npos;
+    };
+    EXPECT_TRUE(has("rivet_publish_acks_durable_total{topic=\"t\"} 4")) << text;
+    EXPECT_TRUE(has("rivet_storage_sync_failures_total{topic=\"t\"} 0"));
+    EXPECT_TRUE(has("rivet_topic_failed_partitions{topic=\"t\"} 0"));
+    // Partition 0: HWM 12, committed 2. Partition 1 has no committed position.
+    EXPECT_TRUE(has("rivet_consumer_group_lag_records{group=\"g\",topic=\"t\"} 10"));
+    EXPECT_TRUE(has("rivet_ready 1"));
+    EXPECT_NE(text.find("# TYPE rivet_storage_syncs_total counter"), std::string::npos);
 }
 
 }  // namespace

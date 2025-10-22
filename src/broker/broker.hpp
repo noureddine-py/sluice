@@ -40,6 +40,7 @@
 #include "catalog/catalog.hpp"
 #include "catalog/data_directory.hpp"
 #include "consumer/group_coordinator.hpp"
+#include "observability/metrics.hpp"
 #include "record/batch_format.hpp"
 
 namespace rivet::broker {
@@ -186,6 +187,11 @@ class Broker {
 
     // ---- operations ----
     [[nodiscard]] HealthReport health() const;
+    // Emits storage, queue, group and lag metrics at scrape time. Series are
+    // labelled by topic (operator-bounded), never by partition or member;
+    // consumer lag is limited to `kMaxLagSeries` (group, topic) pairs.
+    void collect_metrics(obs::MetricsWriter& out) const;
+    static constexpr std::size_t kMaxLagSeries = 1000;
     [[nodiscard]] std::uint64_t incarnation() const;
     [[nodiscard]] const Clock& clock() const noexcept { return *clock_; }
     [[nodiscard]] asio::thread_pool::executor_type blocking_executor() noexcept {
