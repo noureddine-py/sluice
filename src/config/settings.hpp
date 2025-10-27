@@ -71,6 +71,11 @@ struct DaemonSettings {
 
     // [log]
     std::string log_level;
+
+    // [metrics]
+    bool metrics_enabled = false;
+    std::string metrics_listen_address;
+    std::uint64_t metrics_port = 0;
 };
 
 // Settings with every option at its documented default.

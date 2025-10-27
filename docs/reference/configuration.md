@@ -73,3 +73,11 @@ Sizes take `B`, `KiB`, `MiB`, `GiB`; durations take `ms`, `s`, `m`, `h`,
 | Option | Type | Default | Range | Description |
 | --- | --- | --- | --- | --- |
 | `level` | enum | `info` | debug/info/warn/error | Minimum level written to stderr. |
+
+## [metrics]
+
+| Option | Type | Default | Range | Description |
+| --- | --- | --- | --- | --- |
+| `enabled` | bool | `true` |  | Serve /metrics, /livez and /readyz over HTTP. |
+| `listen_address` | string | `127.0.0.1` |  | Address for the operational HTTP endpoint. It has no authentication; keep it on loopback or a management network. |
+| `port` | integer | `7401` | 0 – 65535 | Port for the operational HTTP endpoint; 0 picks a free port. |

@@ -137,6 +137,15 @@ const std::array kOptions = {
     // ---- log
     Option{"log.level", Kind::choice, &DaemonSettings::log_level, "info", 0, 0,
            "debug|info|warn|error", "Minimum level written to stderr."},
+    // ---- metrics
+    Option{"metrics.enabled", Kind::boolean, &DaemonSettings::metrics_enabled, "true", 0, 0, "",
+           "Serve /metrics, /livez and /readyz over HTTP."},
+    Option{"metrics.listen_address", Kind::string, &DaemonSettings::metrics_listen_address,
+           "127.0.0.1", 0, 0, "",
+           "Address for the operational HTTP endpoint. It has no authentication; keep it on "
+           "loopback or a management network."},
+    Option{"metrics.port", Kind::integer, &DaemonSettings::metrics_port, "7401", 0, 65535, "",
+           "Port for the operational HTTP endpoint; 0 picks a free port."},
 };
 
 Result<std::uint64_t> parse_number(std::string_view digits) {
