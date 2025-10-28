@@ -1,0 +1,5 @@
+add_executable(rivetd main.cpp)
+target_link_libraries(rivetd PRIVATE rivet_daemon)
+target_compile_definitions(rivetd PRIVATE RIVET_VERSION="${PROJECT_VERSION}")
+rivet_set_warnings(rivetd)
+install(TARGETS rivetd RUNTIME DESTINATION bin)

@@ -85,3 +85,9 @@ rivet_add_gtest(rivet_config_test
     config/config_test.cpp
   LIBS rivet_config)
 target_compile_definitions(rivet_config_test PRIVATE RIVET_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+rivet_add_gtest(rivet_daemon_test
+  LABEL integration
+  SOURCES
+    daemon/daemon_test.cpp
+  LIBS rivet_daemon rivet_test_support)

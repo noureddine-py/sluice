@@ -28,6 +28,7 @@ find_package(Threads REQUIRED)
 include(RivetDependencies)
 
 add_subdirectory(src)
+add_subdirectory(apps)
 
 if(RIVET_BUILD_TESTS)
   enable_testing()
