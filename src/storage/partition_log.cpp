@@ -118,6 +118,7 @@ Status PartitionLog::recover(PartitionRecovery& recovery) {
         RIVET_ASSIGN_OR_RETURN(
             auto active, Segment::open_active(*fs_, dir_, bases.back(), clock_->wall_time_ms(),
                                               options, active_rec));
+        recovery.producer_batches = std::move(active_rec.producer_batches);
         if (active_rec.truncated_bytes > 0) {
             recovery.truncated_bytes += active_rec.truncated_bytes;
             recovery.notes.push_back(std::format("truncated {} bytes from active segment {}: {}",

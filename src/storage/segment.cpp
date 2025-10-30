@@ -110,7 +110,8 @@ struct ScanOutcome {
 // outcome. Valid batches are added to `index` when it is non-null.
 Result<ScanOutcome> scan_batches(const io::File& file, std::uint64_t file_size,
                                  std::uint64_t position, std::uint64_t next_offset,
-                                 OffsetIndex* index) {
+                                 OffsetIndex* index,
+                                 std::vector<ProducerBatch>* producers = nullptr) {
     ChunkReader reader(file, file_size);
     ScanOutcome out{.end_position = position, .next_offset = next_offset};
     while (out.end_position < file_size) {
@@ -151,6 +152,12 @@ Result<ScanOutcome> scan_batches(const io::File& file, std::uint64_t file_size,
         if (index != nullptr) {
             index->on_batch(header->base_offset, static_cast<std::uint32_t>(pos),
                             header->batch_length, header->max_timestamp_ms);
+        }
+        if (const std::optional<record::ProducerInfo>& producer = header->producer;
+            producers != nullptr && producer.has_value()) {
+            producers->push_back(ProducerBatch{.producer = *producer,
+                                               .base_offset = header->base_offset,
+                                               .record_count = header->record_count});
         }
         out.max_timestamp_ms = out.max_timestamp_ms
                                    ? std::max(*out.max_timestamp_ms, header->max_timestamp_ms)
@@ -391,7 +398,8 @@ Result<std::shared_ptr<Segment>> Segment::open_active(io::FileSystem& fs, const 
 
     OffsetIndex index(base_offset, options.index_interval_bytes);
     RIVET_ASSIGN_OR_RETURN(const ScanOutcome scan,
-                           scan_batches(*file, size, kSegmentHeaderSize, base_offset, &index));
+                           scan_batches(*file, size, kSegmentHeaderSize, base_offset, &index,
+                                        &recovery.producer_batches));
     if (!scan.invalid_reason.empty()) {
         RIVET_ASSIGN_OR_RETURN(const auto later,
                                find_valid_batch_after(*file, size, scan.end_position));

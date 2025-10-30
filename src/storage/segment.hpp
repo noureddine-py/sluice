@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <rivet/error.hpp>
 
@@ -42,6 +43,16 @@ struct SegmentOptions {
     std::uint32_t index_interval_bytes = kDefaultIndexIntervalBytes;
 };
 
+// The producer fields of one batch, as needed to rebuild deduplication state
+// (delivery.md section 7) after a restart.
+struct ProducerBatch {
+    record::ProducerInfo producer;
+    std::uint64_t base_offset = 0;
+    std::uint32_t record_count = 0;
+
+    friend bool operator==(const ProducerBatch&, const ProducerBatch&) = default;
+};
+
 // What recovery did to a segment, for logs and metrics.
 struct SegmentRecovery {
     std::uint64_t truncated_bytes = 0;
@@ -49,6 +60,9 @@ struct SegmentRecovery {
     bool index_rebuilt = false;
     bool header_rewritten = false;  // creation of the active segment was interrupted
     std::string index_error;        // why a stored index was rejected, if it was
+    // Active segment only: every surviving batch that carried producer fields,
+    // in offset order.
+    std::vector<ProducerBatch> producer_batches{};
 };
 
 // Whole, checksum-verified batches copied out of a segment.

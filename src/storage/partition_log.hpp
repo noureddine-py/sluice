@@ -79,6 +79,10 @@ struct PartitionRecovery {
     std::uint64_t truncated_bytes = 0;
     bool created = false;  // the partition had no segments and was initialised
     std::vector<std::string> notes;
+    // Producer fields of the batches in the active segment, for rebuilding
+    // deduplication state. Producers whose last batch is in a sealed segment
+    // are not recovered (delivery.md section 7).
+    std::vector<ProducerBatch> producer_batches{};
 };
 
 struct AppendResult {
@@ -169,6 +173,7 @@ class PartitionLog {
     [[nodiscard]] std::uint64_t size_bytes() const;
     [[nodiscard]] std::size_t segment_count() const;
     [[nodiscard]] const std::filesystem::path& directory() const noexcept { return dir_; }
+    [[nodiscard]] Durability durability() const noexcept { return config_.durability; }
 
     // Moves the partition to the failed state (idempotent; the first reason
     // is kept). Used by readers that detect corruption.
