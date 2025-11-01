@@ -69,6 +69,7 @@ rivet_add_gtest(rivet_broker_test
   SOURCES
     broker/broker_test.cpp
     broker/partition_worker_test.cpp
+    broker/producer_state_test.cpp
   LIBS rivet_broker rivet_test_support)
 
 rivet_add_gtest(rivet_observability_test
