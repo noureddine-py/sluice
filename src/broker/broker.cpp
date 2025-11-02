@@ -127,8 +127,8 @@ Result<std::shared_ptr<Broker::TopicRuntime>> Broker::open_topic(const catalog::
                 recovery->notes.push_back(std::format("{}/{}: {}", info.name, p, note));
             }
         }
-        runtime->partitions.push_back(
-            PartitionWorker::create(std::move(log), pool_.get_executor(), options));
+        runtime->partitions.push_back(PartitionWorker::create(std::move(log), pool_.get_executor(),
+                                                              options, rec.producer_batches));
     }
     return runtime;
 }
@@ -316,10 +316,6 @@ asio::awaitable<Result<AppendAck>> Broker::publish(std::string topic, std::uint3
         const record::BatchHeader header, co_await on_pool(pool_, [&batch, &limits] {
             return record::validate_batch(batch, limits, ErrorCode::corrupt_data);
         }));
-    if (header.producer) {
-        co_return make_error(ErrorCode::unsupported,
-                             "producer deduplication is not supported by this server");
-    }
     co_return co_await runtime->partitions[partition]->submit_append(std::move(batch), header);
 }
 
@@ -602,6 +598,15 @@ void Broker::collect_metrics(obs::MetricsWriter& out) const {
               catalog_->failed() ? 1 : 0);
     out.gauge("rivet_incarnation", "Server incarnation number", {},
               static_cast<double>(h.incarnation));
+}
+
+ProducerIdentity Broker::init_producer() {
+    // The incarnation in the high half keeps ids unique across restarts
+    // without persisting a counter; a restarted producer gets a new id and
+    // starts at sequence 0.
+    const std::uint64_t counter = next_producer_.fetch_add(1) + 1;
+    return ProducerIdentity{.producer_id = (incarnation() << 32U) | (counter & 0xFFFFFFFFULL),
+                            .producer_epoch = 0};
 }
 
 std::uint64_t Broker::incarnation() const {

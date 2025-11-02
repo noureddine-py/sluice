@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 
 #include <asio/awaitable.hpp>
@@ -34,6 +35,7 @@
 #include <rivet/error.hpp>
 
 #include "broker/data_notifier.hpp"
+#include "broker/producer_state.hpp"
 #include "storage/partition_log.hpp"
 
 namespace rivet::broker {
@@ -59,6 +61,7 @@ struct PartitionWorkerOptions {
     // How often time-based rolling and retention run.
     std::chrono::milliseconds maintenance_interval{10'000};
     storage::RetentionPolicy retention;
+    ProducerLimits producers{};
 };
 
 // Cumulative per-partition counters, read by the metrics collector. Relaxed
@@ -71,6 +74,7 @@ struct PartitionCounters {
     std::atomic<std::uint64_t> sync_failures{0};
     std::atomic<std::uint64_t> retention_segments_removed{0};
     std::atomic<std::uint64_t> retention_bytes_removed{0};
+    std::atomic<std::uint64_t> duplicates{0};
 };
 
 struct MaintenanceReport {
@@ -87,12 +91,16 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
   public:
     using Executor = asio::thread_pool::executor_type;
 
+    // `recovered_producers` comes from PartitionRecovery and seeds the
+    // deduplication state.
     [[nodiscard]] static std::shared_ptr<PartitionWorker> create(
         std::unique_ptr<storage::PartitionLog> log, const Executor& pool,
-        const PartitionWorkerOptions& options);
+        const PartitionWorkerOptions& options,
+        std::span<const storage::ProducerBatch> recovered_producers = {});
 
     PartitionWorker(Passkey, std::unique_ptr<storage::PartitionLog> log, const Executor& pool,
-                    const PartitionWorkerOptions& options);
+                    const PartitionWorkerOptions& options,
+                    std::span<const storage::ProducerBatch> recovered_producers);
     PartitionWorker(const PartitionWorker&) = delete;
     PartitionWorker& operator=(const PartitionWorker&) = delete;
     ~PartitionWorker() = default;
@@ -130,6 +138,10 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
     [[nodiscard]] asio::awaitable<Result<AppendAck>> append_on_strand(Bytes batch,
                                                                       record::BatchHeader header);
     void run_sync();
+    // Waits (on the strand) until a sync that began after this call has
+    // finished. storage_failure if that sync failed; the close reason if the
+    // partition closed first.
+    [[nodiscard]] asio::awaitable<Status> wait_for_next_sync();
     [[nodiscard]] asio::awaitable<void> background_loop();
     [[nodiscard]] Error closed_error() const;
 
@@ -152,6 +164,7 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
     std::optional<std::uint64_t> failed_sync_epoch_;
     std::string sync_error_;
     bool closed_ = false;
+    ProducerStateTable producers_;
     ErrorCode close_reason_ = ErrorCode::unavailable;
 };
 

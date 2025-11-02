@@ -128,25 +128,32 @@ the SDK reports it as `outcome_unknown` with the server's error attached.
 
 Deduplication is a bounded best-effort mechanism, not exactly-once delivery.
 
-* A producer opts in by obtaining a producer id from the server. Each batch then
-  carries `(producer_id, producer_epoch, sequence)` where `sequence` increases by
-  one per batch per partition.
-* The server keeps, per partition, the last `dedup_window_batches` (default 5)
-  sequence numbers per producer and the offsets they were assigned. A retried
-  batch whose sequence is in that window returns the original acknowledgement
-  without appending.
+* A producer opts in by obtaining a producer id from the server. Ids embed
+  the server incarnation, so they are unique across restarts without being
+  persisted. Each batch then carries `(producer_id, producer_epoch,
+  sequence)`, where `sequence` starts at 0 and increases by one per batch per
+  partition.
+* The server keeps, per partition, the last 5 sequences of each producer and
+  the offsets they were assigned. For each incoming batch:
+  * the next sequence is appended;
+  * a sequence in the window is a duplicate: nothing is appended and the
+    original offsets are returned. If the original is written but not yet
+    visible, the answer waits for the sync that covers it, so a retry is
+    never acknowledged more strongly than the original;
+  * a sequence beyond the next one is a gap (`invalid_argument`);
+  * a reused sequence with a different record count is `invalid_argument`;
+  * an older epoch is `fenced`; a newer epoch must start at sequence 0.
 * State is persisted implicitly: the producer fields are stored in each batch
   header, and recovery rebuilds the window by scanning the active segment.
   Producers whose last batch lies in an older (sealed) segment are forgotten at
-  restart, as are producers idle longer than `dedup_producer_idle_ms` or evicted
-  when more than `dedup_max_producers` are tracked per partition.
-* A batch for a forgotten producer with a non-initial sequence is rejected with
-  `unknown_producer`, which the SDK reports as `outcome_unknown` so the
-  application decides.
+  restart, as are producers idle for an hour or evicted (least recently used)
+  when more than 1 000 are tracked per partition.
+* A batch for a forgotten producer with a non-zero sequence, or a sequence
+  older than the window, is rejected with `unknown_producer`. The SDK reports
+  that as `outcome_unknown`, so the application decides.
 
-Status in 0.1: specified; implementation is tracked in
-`docs/engineering/roadmap.md`. Until it ships the server rejects deduplicated
-batches with `unsupported`.
+Status in 0.1: implemented in the broker (`broker/producer_state.hpp`); the
+wire message that hands out producer ids is part of the protocol work.
 
 ## 8. Recovery
 

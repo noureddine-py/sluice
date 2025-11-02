@@ -10,20 +10,26 @@
 
 namespace rivet::broker {
 
-std::shared_ptr<PartitionWorker> PartitionWorker::create(std::unique_ptr<storage::PartitionLog> log,
-                                                         const Executor& pool,
-                                                         const PartitionWorkerOptions& options) {
-    return std::make_shared<PartitionWorker>(Passkey{}, std::move(log), pool, options);
+std::shared_ptr<PartitionWorker> PartitionWorker::create(
+    std::unique_ptr<storage::PartitionLog> log, const Executor& pool,
+    const PartitionWorkerOptions& options,
+    std::span<const storage::ProducerBatch> recovered_producers) {
+    return std::make_shared<PartitionWorker>(Passkey{}, std::move(log), pool, options,
+                                             recovered_producers);
 }
 
 PartitionWorker::PartitionWorker(Passkey, std::unique_ptr<storage::PartitionLog> log,
-                                 const Executor& pool, const PartitionWorkerOptions& options)
+                                 const Executor& pool, const PartitionWorkerOptions& options,
+                                 std::span<const storage::ProducerBatch> recovered_producers)
     : log_(std::move(log)),
       pool_(pool),
       strand_(asio::make_strand(pool)),
       options_(options),
       sync_signal_(strand_, asio::steady_timer::time_point::max()),
-      background_timer_(strand_) {}
+      background_timer_(strand_),
+      producers_(options.producers) {
+    producers_.rebuild(recovered_producers, SteadyClock::now());
+}
 
 Error PartitionWorker::closed_error() const {
     return make_error(close_reason_, "partition {} is closed",
@@ -57,27 +63,10 @@ asio::awaitable<Result<AppendAck>> PartitionWorker::submit_append(Bytes batch,
                                       asio::use_awaitable);
 }
 
-asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(Bytes batch,
-                                                                     record::BatchHeader header) {
+asio::awaitable<Status> PartitionWorker::wait_for_next_sync() {
     auto self = shared_from_this();
-    if (closed_) {
-        co_return closed_error();
-    }
-    Result<storage::AppendResult> appended = log_->append(batch, header);
-    if (!appended.ok()) {
-        counters_.append_errors.fetch_add(1, std::memory_order_relaxed);
-        co_return std::move(appended).error();
-    }
-    AppendAck ack{.base_offset = appended->base_offset,
-                  .record_count = appended->record_count,
-                  .level = appended->visible ? AckLevel::written : AckLevel::durable};
-    if (appended->visible) {
-        notifier_.notify(log_->offsets().high_watermark);
-        counters_.acks_written.fetch_add(1, std::memory_order_relaxed);
-        co_return ack;
-    }
-
-    // Every sync that begins after this append covers it.
+    // Every sync that begins after this point covers everything written
+    // before it.
     const std::uint64_t needed_epoch = started_sync_epoch_ + 1;
     if (!sync_scheduled_) {
         sync_scheduled_ = true;
@@ -88,14 +77,66 @@ asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(Bytes batch
         co_await sync_signal_.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
     }
     if (completed_sync_epoch_ < needed_epoch) {
-        // Closed before the covering sync ran: the batch is written but its
-        // durability is unknown, so it must not be acknowledged.
+        // Closed before the covering sync ran: durability is unknown.
         co_return closed_error();
     }
     if (failed_sync_epoch_ && needed_epoch >= *failed_sync_epoch_) {
-        co_return make_error(ErrorCode::storage_failure,
-                             "batch at offset {} was written but its sync failed: {}",
-                             ack.base_offset, sync_error_);
+        co_return make_error(ErrorCode::storage_failure, "sync failed: {}", sync_error_);
+    }
+    co_return Status{};
+}
+
+asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(Bytes batch,
+                                                                     record::BatchHeader header) {
+    auto self = shared_from_this();
+    if (closed_) {
+        co_return closed_error();
+    }
+    const AckLevel level = log_->durability() == storage::Durability::os_buffered
+                               ? AckLevel::written
+                               : AckLevel::durable;
+
+    if (header.producer) {
+        RIVET_ASSIGN_OR_CO_RETURN(const DedupDecision decision,
+                                  producers_.check(*header.producer, header.record_count));
+        if (decision.duplicate) {
+            counters_.duplicates.fetch_add(1, std::memory_order_relaxed);
+            // A retry is never acknowledged more strongly than its original:
+            // if the original is written but not yet visible, wait for the
+            // sync that covers it.
+            if (decision.base_offset + decision.record_count > log_->offsets().high_watermark) {
+                RIVET_CO_TRY(co_await wait_for_next_sync());
+            }
+            co_return AppendAck{.base_offset = decision.base_offset,
+                                .record_count = decision.record_count,
+                                .level = level};
+        }
+    }
+
+    Result<storage::AppendResult> appended = log_->append(batch, header);
+    if (!appended.ok()) {
+        counters_.append_errors.fetch_add(1, std::memory_order_relaxed);
+        co_return std::move(appended).error();
+    }
+    if (header.producer) {
+        producers_.record(*header.producer, appended->base_offset, appended->record_count,
+                          SteadyClock::now());
+    }
+    const AppendAck ack{.base_offset = appended->base_offset,
+                        .record_count = appended->record_count,
+                        .level = level};
+    if (appended->visible) {
+        notifier_.notify(log_->offsets().high_watermark);
+        counters_.acks_written.fetch_add(1, std::memory_order_relaxed);
+        co_return ack;
+    }
+    if (Status synced = co_await wait_for_next_sync(); !synced.ok()) {
+        if (synced.code() == ErrorCode::storage_failure) {
+            co_return make_error(ErrorCode::storage_failure,
+                                 "batch at offset {} was written but its sync failed: {}",
+                                 ack.base_offset, sync_error_);
+        }
+        co_return std::move(synced).error();
     }
     counters_.acks_durable.fetch_add(1, std::memory_order_relaxed);
     co_return ack;
@@ -156,6 +197,7 @@ asio::awaitable<MaintenanceReport> PartitionWorker::run_maintenance() {
     if (closed_ || log_->state() == storage::PartitionState::failed) {
         co_return report;
     }
+    producers_.expire(SteadyClock::now());
     if (Status rolled = log_->roll_if_due(); !rolled.ok()) {
         report.errors.push_back(rolled.error().to_string());
     }

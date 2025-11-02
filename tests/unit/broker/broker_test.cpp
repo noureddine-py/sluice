@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "observability/metrics.hpp"
+#include "record/batch_builder.hpp"
 #include "support/batches.hpp"
 #include "support/temp_dir.hpp"
 
@@ -260,6 +261,50 @@ TEST_F(BrokerTest, HealthReportsFailedPartitions) {
     EXPECT_NE(h.not_ready_reasons[0].find("t/1"), std::string::npos);
     EXPECT_EQ(publish("t", 1, 1).code(), ErrorCode::partition_unavailable);
     EXPECT_TRUE(publish("t", 0, 1).ok()) << "other partitions keep serving";
+}
+
+Bytes producer_batch(std::uint64_t id, std::uint32_t sequence, std::uint32_t records) {
+    record::BatchBuilder b{record::BatchLimits{}};
+    for (std::uint32_t i = 0; i < records; ++i) {
+        const std::string v = "p" + std::to_string(sequence) + "-" + std::to_string(i);
+        EXPECT_TRUE(b.add({.value = as_bytes(v), .timestamp_ms = 1000}).ok());
+    }
+    return b.finish(0, record::ProducerInfo{.producer_id = id, .base_sequence = sequence});
+}
+
+TEST_F(BrokerTest, DeduplicatesRetriedProducerBatches) {
+    create("idem", 1);
+    const ProducerIdentity producer = broker_->init_producer();
+    EXPECT_EQ(producer.producer_id >> 32U, broker_->incarnation());
+    EXPECT_NE(broker_->init_producer().producer_id, producer.producer_id);
+
+    const auto first = run(broker_->publish("idem", 0, producer_batch(producer.producer_id, 0, 3)));
+    ASSERT_TRUE(first.ok()) << first.error().to_string();
+    const auto retry = run(broker_->publish("idem", 0, producer_batch(producer.producer_id, 0, 3)));
+    ASSERT_TRUE(retry.ok()) << retry.error().to_string();
+    EXPECT_EQ(retry->base_offset, first->base_offset);
+    EXPECT_EQ(retry->level, AckLevel::durable);
+    EXPECT_EQ(fetch("idem", 0, 0)->high_watermark, 3U) << "the retry appended nothing";
+
+    ASSERT_TRUE(run(broker_->publish("idem", 0, producer_batch(producer.producer_id, 1, 2))).ok());
+    EXPECT_EQ(run(broker_->publish("idem", 0, producer_batch(producer.producer_id, 5, 1))).code(),
+              ErrorCode::invalid_argument)
+        << "sequence gap";
+    EXPECT_EQ(run(broker_->publish("idem", 0, producer_batch(424242, 3, 1))).code(),
+              ErrorCode::unknown_producer);
+}
+
+TEST_F(BrokerTest, DeduplicationStateSurvivesRestartWithinTheActiveSegment) {
+    create("idem", 1);
+    const std::uint64_t id = broker_->init_producer().producer_id;
+    ASSERT_TRUE(run(broker_->publish("idem", 0, producer_batch(id, 0, 2))).ok());
+    ASSERT_TRUE(run(broker_->publish("idem", 0, producer_batch(id, 1, 2))).ok());
+    reopen();
+    const auto retry = run(broker_->publish("idem", 0, producer_batch(id, 1, 2)));
+    ASSERT_TRUE(retry.ok()) << retry.error().to_string();
+    EXPECT_EQ(retry->base_offset, 2U) << "recognised from the recovered active segment";
+    EXPECT_EQ(fetch("idem", 0, 0)->high_watermark, 4U);
+    EXPECT_TRUE(run(broker_->publish("idem", 0, producer_batch(id, 2, 1))).ok());
 }
 
 TEST_F(BrokerTest, MetricsReportAcksSyncsAndConsumerLag) {

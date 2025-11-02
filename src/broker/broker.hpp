@@ -107,6 +107,11 @@ struct CommittedEntry {
     std::string metadata{};
 };
 
+struct ProducerIdentity {
+    std::uint64_t producer_id = 0;
+    std::uint16_t producer_epoch = 0;
+};
+
 struct HealthReport {
     bool live = true;
     bool ready = false;
@@ -165,6 +170,9 @@ class Broker {
         std::chrono::milliseconds max_wait, std::uint32_t max_response_bytes);
     [[nodiscard]] asio::awaitable<Result<ListOffsetsResult>> list_offsets(
         std::string topic, std::uint32_t partition, OffsetQuery query, std::int64_t timestamp_ms);
+
+    // Allocates an id for a deduplicating producer (delivery.md section 7).
+    [[nodiscard]] ProducerIdentity init_producer();
 
     // ---- consumer groups ----
     [[nodiscard]] Result<consumer::JoinResult> join_group(
@@ -229,6 +237,7 @@ class Broker {
 
     asio::strand<asio::thread_pool::executor_type> sweep_strand_;
     asio::steady_timer sweep_timer_;  // used only on sweep_strand_
+    std::atomic<std::uint64_t> next_producer_{0};
     std::atomic<bool> stopping_{false};
     std::atomic<bool> stopped_{false};
 };
