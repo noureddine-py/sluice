@@ -10,6 +10,8 @@ rivet_add_gtest(rivet_recovery_test
   LABEL recovery
   TIMEOUT 600
   SOURCES
+    catalog_faults_test.cpp
+    data_directory_crash_test.cpp
     partition_log_crash_test.cpp
     partition_log_faults_test.cpp
-  LIBS rivet_recovery_support rivet_storage rivet_test_support)
+  LIBS rivet_recovery_support rivet_catalog rivet_storage rivet_test_support)
