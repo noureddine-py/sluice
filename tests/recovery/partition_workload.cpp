@@ -3,10 +3,13 @@
 #include <format>
 #include <random>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "support/batches.hpp"
+#include "support/fault_injection_file_system.hpp"
 #include "support/manual_clock.hpp"
+#include "support/temp_dir.hpp"
 
 namespace rivet::test {
 
@@ -212,6 +215,147 @@ std::vector<std::string> leftover_files(const fs::path& dir) {
         }
     }
     return out;
+}
+
+namespace {
+
+// Restarts `dir` on the real file system and checks it against `model`.
+void verify_restart(const fs::path& dir, const PartitionWorkload& workload,
+                    const AcknowledgementModel& model) {
+    ManualClock clock;
+    auto log = reopen_partition(dir, workload.config(), clock);
+    ASSERT_NE(log, nullptr);
+    model.verify_recovered(*log);
+    EXPECT_THAT(leftover_files(dir), ::testing::IsEmpty())
+        << "recovery leaves no .deleted or .tmp files";
+}
+
+}  // namespace
+
+SweepStats clean_run(const PartitionWorkload& workload) {
+    TempDir dir("rivet-recovery");
+    FaultInjectionFileSystem counter(io::posix_file_system());
+    SweepStats stats;
+    // Never-matching rules that only observe calls. Every segment is created
+    // by opening a new *.log and removed by unlinking its *.deleted rename.
+    counter.add_rule({.op = FsOp::open, .path_matches = [&](const fs::path& p) {
+                          stats.segments_created += p.extension() == ".log" ? 1U : 0U;
+                          return false;
+                      }});
+    counter.add_rule({.op = FsOp::remove_file, .path_matches = [&](const fs::path& p) {
+                          stats.segments_removed += p.extension() == ".deleted" ? 1U : 0U;
+                          return false;
+                      }});
+    AcknowledgementModel model(workload.durability);
+    run_partition_workload(counter, dir.path(), workload, model);
+    EXPECT_GT(model.acknowledged_end(), 0U) << "the workload acknowledges nothing";
+    verify_restart(dir.path(), workload, model);
+    stats.mutations = counter.mutating_count();
+    stats.writes = counter.count(FsOp::write_at);
+    return stats;
+}
+
+SweepStats sweep_crash_after_every_mutation(const PartitionWorkload& workload) {
+    SweepStats stats = clean_run(workload);
+    if (::testing::Test::HasFailure()) {
+        return stats;
+    }
+    for (std::uint64_t n = 0; n <= stats.mutations; ++n) {
+        SCOPED_TRACE(std::format("seed {}: crash after {} of {} mutations", workload.seed, n,
+                                 stats.mutations));
+        TempDir dir("rivet-recovery");
+        FaultInjectionFileSystem faulty(io::posix_file_system());
+        faulty.crash_after(n);
+        AcknowledgementModel model(workload.durability);
+        run_partition_workload(faulty, dir.path(), workload, model);
+        EXPECT_EQ(faulty.crashed(), n < stats.mutations) << "the workload is deterministic";
+        verify_restart(dir.path(), workload, model);
+        ++stats.restarts;
+        if (::testing::Test::HasFailure()) {
+            break;
+        }
+    }
+    return stats;
+}
+
+SweepStats sweep_torn_writes(const PartitionWorkload& workload) {
+    SweepStats stats = clean_run(workload);
+    if (::testing::Test::HasFailure()) {
+        return stats;
+    }
+    for (std::uint64_t k = 1; k <= stats.writes; ++k) {
+        for (const std::size_t torn : {std::size_t{37}, std::size_t{100}}) {
+            SCOPED_TRACE(std::format("seed {}: write {} of {} torn after {} bytes", workload.seed,
+                                     k, stats.writes, torn));
+            TempDir dir("rivet-recovery");
+            FaultInjectionFileSystem faulty(io::posix_file_system());
+            const auto rule = faulty.add_rule(
+                {.op = FsOp::write_at, .nth = k, .short_write = torn, .crash = true});
+            AcknowledgementModel model(workload.durability);
+            run_partition_workload(faulty, dir.path(), workload, model);
+            EXPECT_EQ(faulty.times_fired(rule), 1U);
+            verify_restart(dir.path(), workload, model);
+            ++stats.restarts;
+            if (::testing::Test::HasFailure()) {
+                return stats;
+            }
+        }
+    }
+    return stats;
+}
+
+SweepStats sweep_crashes_during_recovery(const PartitionWorkload& workload) {
+    SweepStats stats = clean_run(workload);
+    if (::testing::Test::HasFailure()) {
+        return stats;
+    }
+    io::FileSystem& real = io::posix_file_system();
+    for (std::uint64_t n = 0; n <= stats.mutations; ++n) {
+        TempDir crashed("rivet-recovery");
+        AcknowledgementModel model(workload.durability);
+        {
+            FaultInjectionFileSystem first(real);
+            first.crash_after(n);
+            run_partition_workload(first, crashed.path(), workload, model);
+        }
+        // How many mutations does recovering this state take?
+        std::uint64_t recovery_mutations = 0;
+        {
+            TempDir probe("rivet-recovery");
+            fs::copy(crashed.path(), probe.path(), fs::copy_options::recursive);
+            FaultInjectionFileSystem counter(real);
+            ManualClock clock;
+            storage::PartitionRecovery recovery;
+            EXPECT_TRUE(storage::PartitionLog::open(counter, probe.path(), workload.config(), clock,
+                                                    recovery)
+                            .ok());
+            recovery_mutations = counter.mutating_count();
+        }
+        for (std::uint64_t m = 0; m < recovery_mutations; ++m) {
+            SCOPED_TRACE(
+                std::format("seed {}: crash after {} mutations, then after {} of {} "
+                            "recovery mutations",
+                            workload.seed, n, m, recovery_mutations));
+            TempDir run("rivet-recovery");
+            fs::copy(crashed.path(), run.path(), fs::copy_options::recursive);
+            {
+                FaultInjectionFileSystem second(real);
+                second.crash_after(m);
+                ManualClock clock;
+                storage::PartitionRecovery recovery;
+                EXPECT_TRUE(storage::PartitionLog::open(second, run.path(), workload.config(),
+                                                        clock, recovery)
+                                .ok());
+                EXPECT_TRUE(second.crashed());
+            }
+            verify_restart(run.path(), workload, model);
+            ++stats.restarts;
+            if (::testing::Test::HasFailure()) {
+                return stats;
+            }
+        }
+    }
+    return stats;
 }
 
 }  // namespace rivet::test

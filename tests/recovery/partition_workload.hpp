@@ -95,4 +95,31 @@ void run_partition_workload(io::FileSystem& fs, const std::filesystem::path& dir
 // Names in `dir` that recovery should have removed (*.deleted, *.tmp).
 [[nodiscard]] std::vector<std::string> leftover_files(const std::filesystem::path& dir);
 
+// Crash campaigns over one workload. Each reports violations as gtest
+// failures (naming the seed and crash point) and stops at the first failing
+// crash point, since later ones usually repeat the same diagnosis.
+struct SweepStats {
+    std::uint64_t mutations = 0;         // mutating calls in a fault-free run
+    std::uint64_t writes = 0;            // write_at calls in a fault-free run
+    std::uint64_t segments_created = 0;  // in a fault-free run
+    std::uint64_t segments_removed = 0;  // by retention, in a fault-free run
+    std::uint64_t restarts = 0;          // crashed runs recovered and verified
+};
+
+// The workload without faults; checks that it satisfies the model too.
+[[nodiscard]] SweepStats clean_run(const PartitionWorkload& workload);
+
+// One run per crash point: crash_after(n) for every n up to the mutation
+// count of a fault-free run, then a restart on the real file system.
+SweepStats sweep_crash_after_every_mutation(const PartitionWorkload& workload);
+
+// One run per write_at call and torn length (37 bytes: a partial batch
+// header; 100: a header and part of the payload): the prefix lands, then the
+// process dies.
+SweepStats sweep_torn_writes(const PartitionWorkload& workload);
+
+// For every crash point of the first sweep, crash again at every mutation
+// of the recovery that follows, then restart once more.
+SweepStats sweep_crashes_during_recovery(const PartitionWorkload& workload);
+
 }  // namespace rivet::test
