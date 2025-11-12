@@ -34,3 +34,7 @@ if(RIVET_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
 endif()
+
+if(RIVET_BUILD_FUZZERS)
+  add_subdirectory(fuzz)
+endif()
