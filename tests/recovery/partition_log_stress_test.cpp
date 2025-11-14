@@ -9,11 +9,19 @@
 #include <charconv>
 #include <cstdlib>
 #include <format>
+#include <ostream>
 #include <string_view>
 
 #include <gtest/gtest.h>
 
 #include "recovery/partition_workload.hpp"
+
+namespace rivet::storage {
+// Found by argument-dependent lookup; names the parameter in test output.
+void PrintTo(Durability d, std::ostream* os) {
+    *os << (d == Durability::fsync ? "fsync" : "os_buffered");
+}
+}  // namespace rivet::storage
 
 namespace rivet::test {
 namespace {

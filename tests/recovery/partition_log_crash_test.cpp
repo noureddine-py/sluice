@@ -4,6 +4,7 @@
 // (recovery/partition_workload.hpp states the invariant).
 
 #include <format>
+#include <ostream>
 
 #include <gtest/gtest.h>
 
@@ -18,6 +19,10 @@ struct SweepCase {
     std::uint64_t seed;
     Durability durability;
 };
+
+void PrintTo(const SweepCase& c, std::ostream* os) {
+    *os << "seed " << c.seed << (c.durability == Durability::fsync ? " fsync" : " os_buffered");
+}
 
 std::string case_name(const ::testing::TestParamInfo<SweepCase>& info) {
     return std::format("seed{}_{}", info.param.seed,

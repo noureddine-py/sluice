@@ -106,6 +106,46 @@ jobs:
       - name: Test
         run: ctest --preset "$PRESET"
 
+  fuzz-smoke:
+    name: fuzz smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CMake and Ninja
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "cmake==${CMAKE_VERSION}" "ninja==${NINJA_VERSION}"
+      - name: Check compiler
+        run: |
+          version="$(clang++ --version)"
+          echo "$version"
+          [[ "$version" == *"clang version 18."* ]]
+      - name: Restrict mmap randomisation for the sanitizer runtimes
+        # As for TSan above: sanitizer runtimes that predate the kernel's
+        # larger mmap entropy can fail to map their shadow memory.
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Configure
+        run: cmake --preset fuzz
+      - name: Build
+        run: cmake --build --preset fuzz
+      - name: Replay the seed corpus
+        run: ctest --test-dir build/fuzz -L fuzz --output-on-failure
+      - name: Fuzz each target for 60 seconds
+        run: tools/fuzz.sh -d build/fuzz -t 60
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-smoke-artifacts
+          path: build/fuzz/fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 14
+
   clang-tidy:
     name: clang-tidy
     runs-on: ubuntu-24.04

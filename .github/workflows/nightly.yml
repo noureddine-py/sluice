@@ -1,0 +1,137 @@
+# Longer campaigns that are too slow for every change: libFuzzer for ten
+# minutes per target, the seeded crash campaigns (label `stress`) in a
+# release build, and the recovery and stress campaigns under ASan+UBSan.
+# The stress seed is the date, so each night explores new workloads; the
+# step log and the test properties name it for reproduction.
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: Seconds of fuzzing per target
+        default: "600"
+        type: string
+      stress_seeds:
+        description: Number of stress seeds per durability
+        default: "8"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash  # -eo pipefail
+
+env:
+  PYTHON_VERSION: "3.12"
+  CMAKE_VERSION: "3.28.3"
+  NINJA_VERSION: "1.13.2"
+  FUZZ_SECONDS: ${{ inputs.fuzz_seconds || '600' }}
+  RIVET_STRESS_SEEDS: ${{ inputs.stress_seeds || '8' }}
+  UBSAN_OPTIONS: print_stacktrace=1
+
+jobs:
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CMake and Ninja
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "cmake==${CMAKE_VERSION}" "ninja==${NINJA_VERSION}"
+      - name: Restrict mmap randomisation for the sanitizer runtimes
+        # See ci.yml: the sanitizer runtimes need the smaller mmap entropy.
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Configure
+        run: cmake --preset fuzz
+      - name: Build
+        run: cmake --build --preset fuzz
+      - name: Replay the seed corpus
+        run: ctest --test-dir build/fuzz -L fuzz --output-on-failure
+      - name: Fuzz
+        run: tools/fuzz.sh -d build/fuzz -t "$FUZZ_SECONDS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: build/fuzz/fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: fuzz-corpus
+          path: build/fuzz/fuzz/corpus
+          if-no-files-found: ignore
+          retention-days: 7
+
+  stress:
+    name: stress (release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CXX: g++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CMake and Ninja
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "cmake==${CMAKE_VERSION}" "ninja==${NINJA_VERSION}"
+      - name: Choose the stress seed
+        run: |
+          echo "RIVET_STRESS_SEED=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
+          echo "stress seeds: $(date -u +%Y%m%d) .. +${RIVET_STRESS_SEEDS}"
+      - name: Configure
+        run: cmake --preset release
+      - name: Build
+        run: cmake --build --preset release
+      - name: Stress campaigns
+        run: ctest --preset stress
+
+  recovery-asan:
+    name: recovery and stress (ASan+UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CXX: g++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CMake and Ninja
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "cmake==${CMAKE_VERSION}" "ninja==${NINJA_VERSION}"
+      - name: Choose the stress seed
+        run: |
+          echo "RIVET_STRESS_SEED=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
+          echo "stress seeds: $(date -u +%Y%m%d) .. +${RIVET_STRESS_SEEDS}"
+      - name: Configure
+        run: cmake --preset asan
+      - name: Build
+        run: cmake --build --preset asan
+      - name: Recovery and stress campaigns
+        run: ctest --test-dir build/asan -L 'recovery|stress' --output-on-failure
