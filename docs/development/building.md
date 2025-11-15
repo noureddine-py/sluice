@@ -48,7 +48,7 @@ their own timeout.
 | `asan` | Debug | `$CXX` or default | ASan + UBSan, UBSan non-recoverable |
 | `tsan` | RelWithDebInfo | `$CXX` or default | TSan |
 | `coverage` | Debug | `g++` | `--coverage -fprofile-update=atomic` |
-| `fuzz` | RelWithDebInfo | `clang++` | ASan + UBSan, `RIVET_BUILD_FUZZERS=ON` (no fuzz targets are defined yet) |
+| `fuzz` | RelWithDebInfo | `clang++` | ASan + UBSan, libFuzzer targets (`RIVET_BUILD_FUZZERS=ON`); see [fuzzing.md](fuzzing.md) |
 
 | Test preset | Runs |
 | --- | --- |
@@ -56,6 +56,11 @@ their own timeout.
 | `unit` | label `unit` (dev tree) |
 | `integration` | labels `integration`, `recovery`, `e2e` (dev tree) |
 | `stress` | label `stress` (release tree) |
+
+Test labels: `unit`; `recovery` (fault and crash campaigns,
+[recovery-testing.md](recovery-testing.md)), which every preset above runs;
+`stress` (longer seeded campaigns, run nightly); `fuzz` (seed-corpus
+replay, present only when `RIVET_BUILD_FUZZERS=ON`).
 
 Selecting tests: `ctest --preset dev -R FaultInjection` (name regex) or
 `-L unit` (label). Tests create scratch directories under `$TMPDIR` and
@@ -145,6 +150,16 @@ request. Each job is a command from this page:
 | `clang-tidy` | `cmake --preset clang && tools/tidy.sh -p build/clang` |
 | `coverage` | the coverage commands above |
 | `source and history audit` | `python3 -m unittest discover -s tools/audit`, then the audit with `--compile-commands build/dev/compile_commands.json` |
+| `fuzz smoke` | `cmake --preset fuzz && cmake --build --preset fuzz && ctest --test-dir build/fuzz -L fuzz && tools/fuzz.sh -t 60` |
+
+`.github/workflows/nightly.yml` runs daily and on demand (`workflow_dispatch`,
+with the fuzzing time and stress seed count as inputs):
+
+| Job | Local equivalent |
+| --- | --- |
+| `fuzz` | as `fuzz smoke`, with `tools/fuzz.sh -t 600` |
+| `stress (release)` | `cmake --preset release && cmake --build --preset release && RIVET_STRESS_SEED=<yyyymmdd> RIVET_STRESS_SEEDS=8 ctest --preset stress` |
+| `recovery and stress (ASan+UBSan)` | the `asan` build, then `ctest --test-dir build/asan -L 'recovery\|stress'` with the same seed variables |
 
 Three different claims can be made about a check, and only the evidence for
 each establishes it: the check is *configured* (it is in the workflow file);
