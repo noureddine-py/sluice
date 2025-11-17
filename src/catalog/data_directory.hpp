@@ -28,8 +28,10 @@ class DataDirectory {
 
   public:
     // Takes the lock, then checks or writes FORMAT and the fixed
-    // subdirectories. A non-empty directory without FORMAT is refused in either
-    // mode so that Rivet never adopts an unrelated directory.
+    // subdirectories. A directory without FORMAT is initialised (with
+    // create_if_missing) only if it is empty or holds nothing but the entries
+    // an interrupted initialisation leaves behind; anything else is refused in
+    // either mode so that Rivet never adopts an unrelated directory.
     [[nodiscard]] static Result<std::unique_ptr<DataDirectory>> open(
         io::FileSystem& fs, const std::filesystem::path& root, DataDirectoryMode mode);
 

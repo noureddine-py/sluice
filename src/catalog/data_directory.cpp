@@ -7,6 +7,37 @@
 namespace rivet::catalog {
 namespace fs = std::filesystem;
 
+namespace {
+
+// FORMAT is written last, so a directory without it may be a first-time
+// initialisation that was interrupted. That is the case only if every entry
+// is one initialisation itself creates and none holds data yet: LOCK, an
+// unfinished FORMAT.tmp, and empty meta/ (or meta/ holding only an empty
+// log/), topics/ and trash/. Anything else is not ours to adopt.
+Result<bool> holds_only_initialisation_entries(io::FileSystem& fs, const fs::path& root) {
+    RIVET_ASSIGN_OR_RETURN(const auto entries, fs.list_directory(root));
+    for (const std::string& name : entries) {
+        if (name == "LOCK" || name == "FORMAT.tmp") {
+            continue;
+        }
+        if (name != "meta" && name != "topics" && name != "trash") {
+            return false;
+        }
+        RIVET_ASSIGN_OR_RETURN(const auto inner, fs.list_directory(root / name));
+        if (name == "meta" && inner.size() == 1 && inner.front() == "log") {
+            RIVET_ASSIGN_OR_RETURN(const auto log, fs.list_directory(root / "meta" / "log"));
+            if (!log.empty()) {
+                return false;
+            }
+        } else if (!inner.empty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 DataDirectory::DataDirectory(Passkey, io::FileSystem& fs, fs::path root,
                              std::unique_ptr<io::FileLock> lock)
     : fs_(&fs), root_(std::move(root)), lock_(std::move(lock)) {}
@@ -45,9 +76,8 @@ Result<std::unique_ptr<DataDirectory>> DataDirectory::open(io::FileSystem& fs, c
                               root.string(), as_string_view(marker), kFormatMarker);
         }
     } else {
-        RIVET_ASSIGN_OR_RETURN(const auto entries, fs.list_directory(root));
-        const bool only_lock = entries.size() == 1 && entries.front() == "LOCK";
-        if (!only_lock) {
+        RIVET_ASSIGN_OR_RETURN(const bool ours, holds_only_initialisation_entries(fs, root));
+        if (!ours) {
             return make_error(ErrorCode::invalid_argument,
                               "{} is not empty and has no FORMAT marker; refusing to use it",
                               root.string());

@@ -17,7 +17,8 @@ namespace {
 namespace fs = std::filesystem;
 using test::FaultInjectionFileSystem;
 
-// DEFECT (reported to Hassan, disabled until fixed): DataDirectory::open
+// Regression test for a defect this campaign found (fixed by Hassan by
+// recognising an interrupted initialisation). Original report: DataDirectory::open
 // creates LOCK, meta/, meta/log/, topics/ and trash/ before it writes FORMAT,
 // and refuses any non-empty directory without FORMAT. A crash after the first
 // subdirectory is created and before FORMAT is renamed into place therefore
@@ -26,7 +27,7 @@ using test::FaultInjectionFileSystem;
 // contract says a directory without FORMAT is initialised when the caller asks
 // for that, and the lifecycle rules require every interrupted persistence
 // sequence to be resumable at startup.
-TEST(DataDirectoryCrashTest, DISABLED_InterruptedInitialisationCanBeCompleted) {
+TEST(DataDirectoryCrashTest, InterruptedInitialisationCanBeCompleted) {
     io::FileSystem& real = io::posix_file_system();
     std::uint64_t total = 0;
     {
