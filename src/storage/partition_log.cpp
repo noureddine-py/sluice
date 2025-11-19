@@ -119,6 +119,13 @@ Status PartitionLog::recover(PartitionRecovery& recovery) {
             auto active, Segment::open_active(*fs_, dir_, bases.back(), clock_->wall_time_ms(),
                                               options, active_rec));
         recovery.producer_batches = std::move(active_rec.producer_batches);
+        // After a process crash the tail of the active segment may have been
+        // written but never synced. In fsync mode nothing may be visible
+        // before it is durable (delivery.md section 4), so make the recovered
+        // tail durable before exposing it.
+        if (config_.durability == Durability::fsync) {
+            RIVET_TRY(active->sync());
+        }
         if (active_rec.truncated_bytes > 0) {
             recovery.truncated_bytes += active_rec.truncated_bytes;
             recovery.notes.push_back(std::format("truncated {} bytes from active segment {}: {}",

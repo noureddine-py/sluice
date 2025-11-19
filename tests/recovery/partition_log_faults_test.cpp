@@ -369,7 +369,8 @@ TEST_F(PartitionLogFaultTest, OsBufferedFailedSyncKeepsWrittenRecordsAcrossResta
                                                      Pair(3U, ::testing::StartsWith("w2-1-"))));
 }
 
-// DEFECT (reported to Hassan, disabled until fixed). Delivery contract
+// Regression test for a defect this campaign found (fixed by Hassan:
+// recovery now syncs the active segment before exposing it). Delivery contract
 // section 4: fsync records become visible only once durable, so "a consumer
 // can never observe, and therefore never commit past, a record that a crash
 // could take away". After a process crash, bytes that were written but never
@@ -378,7 +379,7 @@ TEST_F(PartitionLogFaultTest, OsBufferedFailedSyncKeepsWrittenRecordsAcrossResta
 // although an OS crash or power loss could still take them away. Recovery
 // should fdatasync the active segment before exposing its records (or expose
 // only what it has synced).
-TEST_F(PartitionLogFaultTest, DISABLED_RestartExposesUnsyncedFsyncRecordsOnlyAfterSyncingThem) {
+TEST_F(PartitionLogFaultTest, RestartExposesUnsyncedFsyncRecordsOnlyAfterSyncingThem) {
     {
         auto log = open_faulty();
         ASSERT_TRUE(append(*log, "acked").ok());
