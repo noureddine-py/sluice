@@ -596,15 +596,26 @@ Result<std::optional<std::uint64_t>> Segment::offset_for_timestamp(
     return std::optional<std::uint64_t>();
 }
 
-Status Segment::remove_files() {
+Status Segment::mark_deleted() {
     fs::path doomed = log_path();
     doomed += ".deleted";
-    RIVET_TRY(fs_->rename(log_path(), doomed));
+    return fs_->rename(log_path(), doomed);
+}
+
+Status Segment::finish_removal() {
+    fs::path doomed = log_path();
+    doomed += ".deleted";
+    RIVET_TRY(fs_->sync_directory(dir_));
     if (Status s = fs_->remove_file(index_path()); !s.ok() && s.code() != ErrorCode::not_found) {
         return s;
     }
     RIVET_TRY(fs_->remove_file(doomed));
     return fs_->sync_directory(dir_);
+}
+
+Status Segment::remove_files() {
+    RIVET_TRY(mark_deleted());
+    return finish_removal();
 }
 
 }  // namespace rivet::storage

@@ -296,17 +296,18 @@ Result<RetentionResult> PartitionLog::apply_retention(const RetentionPolicy& pol
     RetentionResult result;
     const std::int64_t now_ms = clock_->wall_time_ms();
 
-    std::vector<std::shared_ptr<Segment>> victims;
+    // Choose the victims without changing anything: oldest sealed segments
+    // first, stopping at the first one that must be kept so the log stays a
+    // contiguous suffix.
+    std::vector<std::shared_ptr<Segment>> candidates;
     {
         const std::scoped_lock lock(mu_);
         std::uint64_t total = 0;
         for (const auto& seg : segments_) {
             total += seg->size_bytes();
         }
-        // Only sealed segments are candidates; stop at the first one that must
-        // be kept so the log stays a contiguous suffix.
-        while (segments_.size() > 1) {
-            const std::shared_ptr<Segment>& oldest = segments_.front();
+        for (std::size_t i = 0; i + 1 < segments_.size(); ++i) {
+            const std::shared_ptr<Segment>& oldest = segments_[i];
             const auto newest_record = oldest->max_timestamp_ms();
             const bool expired = policy.retention_ms && newest_record
                                  && *newest_record < now_ms - *policy.retention_ms;
@@ -318,21 +319,38 @@ Result<RetentionResult> PartitionLog::apply_retention(const RetentionPolicy& pol
                 break;
             }
             total -= oldest->size_bytes();
-            victims.push_back(oldest);
-            segments_.erase(segments_.begin());
+            candidates.push_back(oldest);
         }
-        // Advance the log start before any file is removed, so no new read can
-        // resolve a segment that is about to disappear.
-        log_start_offset_ = segments_.front()->base_offset();
-        result.log_start_offset = log_start_offset_;
     }
 
-    for (const auto& seg : victims) {
+    for (const auto& seg : candidates) {
+        // The rename is the commit point: once it has happened a restart will
+        // not load the segment, so the in-memory log start moves forward with
+        // it. If the rename fails, the segment stays and retention stops
+        // here, so the log start never runs ahead of the files.
+        if (Status marked = seg->mark_deleted(); !marked.ok()) {
+            result.errors.push_back(marked.error().to_string());
+            break;
+        }
+        {
+            // Advance the log start before unlinking, so no new read can
+            // resolve a segment that is about to disappear.
+            const std::scoped_lock lock(mu_);
+            RIVET_ASSERT(!segments_.empty() && segments_.front() == seg,
+                         "retention removes segments from the front in order");
+            segments_.erase(segments_.begin());
+            log_start_offset_ = segments_.front()->base_offset();
+        }
         result.bytes_removed += seg->size_bytes();
         ++result.segments_removed;
-        if (Status removed = seg->remove_files(); !removed.ok()) {
+        if (Status removed = seg->finish_removal(); !removed.ok()) {
+            // Startup removes .deleted remnants; report and carry on.
             result.errors.push_back(removed.error().to_string());
         }
+    }
+    {
+        const std::scoped_lock lock(mu_);
+        result.log_start_offset = log_start_offset_;
     }
     return result;
 }

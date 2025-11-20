@@ -150,9 +150,15 @@ class Segment {
     [[nodiscard]] Result<std::optional<std::uint64_t>> offset_for_timestamp(
         std::int64_t timestamp_ms, std::uint64_t end_position) const;
 
-    // Unlinks the log and index files. Readers holding this object can keep
-    // reading through the open descriptor. Safe to repeat after a crash: the
-    // log is first renamed to "<name>.deleted", which startup removes.
+    // Removal is two steps so that the in-memory log can be updated between
+    // them. mark_deleted() renames the log to "<name>.deleted": the commit
+    // point, because once the rename has happened a restart will not load the
+    // segment (startup removes .deleted files). finish_removal() syncs the
+    // directory and unlinks the files; if it fails, startup completes the job.
+    // Readers holding this object keep reading through the open descriptor.
+    [[nodiscard]] Status mark_deleted();
+    [[nodiscard]] Status finish_removal();
+    // Both steps.
     [[nodiscard]] Status remove_files();
 
   private:

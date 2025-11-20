@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include "support/batches.hpp"
+#include "support/fault_injection_file_system.hpp"
 #include "support/manual_clock.hpp"
 #include "support/temp_dir.hpp"
 
@@ -341,6 +342,29 @@ TEST_F(PartitionLogTest, RetentionBelowOffsetRemovesOnlyFullyCoveredSegments) {
     const auto all = log->apply_retention(RetentionPolicy{.remove_before_offset = 1'000'000});
     ASSERT_TRUE(all.ok());
     EXPECT_EQ(log->segment_count(), 1U) << "the active segment is never removed";
+}
+
+TEST_F(PartitionLogTest, RetentionStopsWithoutMovingLogStartWhenRenameFails) {
+    test::FaultInjectionFileSystem faulty(fs_);
+    PartitionRecovery rec;
+    auto log = PartitionLog::open(faulty, dir_.path(), config_, clock_, rec).value();
+    for (int i = 0; i < 30; ++i) {
+        Bytes batch = make_numbered_batch(0, 10);
+        ASSERT_TRUE(log->append(batch, test::header_of(batch)).ok());
+        ASSERT_TRUE(log->sync().ok());
+    }
+    const std::size_t segments = log->segment_count();
+    faulty.add_rule({.op = test::FsOp::rename, .path_contains = ".log"});
+    const auto r = log->apply_retention(RetentionPolicy{.retention_bytes = 1});
+    ASSERT_TRUE(r.ok());
+    EXPECT_EQ(r->segments_removed, 0U);
+    ASSERT_EQ(r->errors.size(), 1U);
+    EXPECT_EQ(log->segment_count(), segments);
+    EXPECT_EQ(log->offsets().log_start_offset, 0U) << "the log start never runs ahead of files";
+    EXPECT_TRUE(log->read(0, 100).ok());
+    // A restart agrees with the in-memory state.
+    log.reset();
+    EXPECT_EQ(open()->offsets().log_start_offset, 0U);
 }
 
 TEST_F(PartitionLogTest, ReaderPinnedBeforeRetentionStillReadsRemovedSegment) {
