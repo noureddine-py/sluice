@@ -3,11 +3,20 @@
 // The durable catalog: topics, their lifecycle, committed group positions and
 // the server incarnation (docs/contracts/metadata.md).
 //
-// Thread-safe. Mutations are serialised by `write_mu_`; each one is checked
-// against the current state, appended to the metadata log, synced, and only
-// then applied to the in-memory state, so a reader never observes a change
-// that a crash could undo. Readers take `state_mu_` shared and never wait for
-// a sync. Lock order: write_mu_ before state_mu_.
+// Thread-safe. Every mutation is checked against the current state, appended
+// to the metadata log, synced, and only then applied to the in-memory state,
+// so a reader never observes a change that a crash could undo. Readers take
+// `state_mu_` shared and never wait for a sync. Lock order: write_mu_ before
+// state_mu_.
+//
+// Offset commits use group commit: each committer validates and enqueues its
+// entry under write_mu_; whichever committer finds no leader becomes the
+// leader, appends the whole queue and syncs once outside the lock, then
+// applies the batch and wakes the others. Topic mutations, snapshots and the
+// startup entry are exclusive: they wait until the queue is empty and no
+// leader is active, then hold write_mu_ for their whole check-journal-apply
+// sequence. Commit validation therefore never sees an unapplied topic change,
+// and queued commits never depend on each other.
 //
 // Mutating calls block on fdatasync and filesystem operations; the server
 // calls them from its blocking-work pool, never from an I/O thread.
@@ -17,6 +26,8 @@
 // not ready (delivery contract section 10).
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -125,12 +136,43 @@ class Catalog {
     [[nodiscard]] Status finish_delete_locked(std::uint64_t topic_id);
     [[nodiscard]] Status check_writable() const;
 
+    struct PendingCommit {
+        MetadataEntry entry;
+        Status result{};
+        bool done = false;
+    };
+    // Holds write_mu_ with the commit pipeline idle. While any section is
+    // waiting or held, new commits wait; destruction releases the lock and
+    // wakes them.
+    class ExclusiveSection {
+      public:
+        explicit ExclusiveSection(Catalog& catalog);
+        ExclusiveSection(const ExclusiveSection&) = delete;
+        ExclusiveSection& operator=(const ExclusiveSection&) = delete;
+        ~ExclusiveSection();
+
+      private:
+        Catalog* catalog_;
+        std::unique_lock<std::mutex> lock_;
+    };
+    // Drains the commit queue as leader. Requires `lock` held; releases it
+    // during I/O.
+    void lead(std::unique_lock<std::mutex>& lock);
+    // Encodes and appends one entry without syncing; returns the batch size.
+    [[nodiscard]] Result<std::size_t> append_entry(const MetadataEntry& entry);
+    [[nodiscard]] Error fail_catalog(const Error& error);
+    void after_apply(std::size_t journaled_bytes);
+
     DataDirectory* dir_;
     io::FileSystem* fs_;
     const Clock* clock_;
     const CatalogOptions options_;
 
     mutable std::mutex write_mu_;
+    std::condition_variable pipeline_cv_;      // guarded by write_mu_
+    std::deque<PendingCommit*> commit_queue_;  // waiting committers' entries
+    bool leader_active_ = false;
+    std::size_t exclusive_waiting_ = 0;
     std::unique_ptr<storage::PartitionLog> log_;
     std::uint64_t bytes_since_snapshot_ = 0;
     // Set under write_mu_; atomic so health checks never wait behind a sync.

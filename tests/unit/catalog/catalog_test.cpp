@@ -1,6 +1,8 @@
 #include "catalog/catalog.hpp"
 
+#include <atomic>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 #include <gtest/gtest.h>
@@ -333,6 +335,69 @@ TEST_F(CatalogTest, MidLogCorruptionPreventsStartup) {
     ASSERT_FALSE(cat.ok());
     EXPECT_EQ(cat.code(), ErrorCode::corrupt_data);
     EXPECT_NE(cat.error().message().find("metadata log is damaged"), std::string::npos);
+}
+
+}  // namespace
+}  // namespace rivet::catalog
+
+namespace rivet::catalog {
+namespace {
+
+// Group commit under concurrency: committers and topic mutations interleave;
+// every call must finish (a lost wake-up would hang this test until its
+// timeout), every acknowledged commit must be in the state, and a restart
+// must reproduce it.
+TEST(CatalogGroupCommit, ConcurrentCommitsAndTopicMutationsAllComplete) {
+    io::FileSystem& fs = io::posix_file_system();
+    test::TempDir tmp;
+    test::ManualClock clock;
+    CatalogState before;
+    {
+        auto dir =
+            DataDirectory::open(fs, tmp / "data", DataDirectoryMode::create_if_missing).value();
+        CatalogRecovery rec;
+        auto cat =
+            Catalog::open(*dir, clock, CatalogOptions{.snapshot_after_bytes = 8192}, rec).value();
+        const auto topic = cat->create_topic("t", 16, TopicConfig{}).value();
+        std::atomic<int> failures{0};
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 8; ++t) {
+            threads.emplace_back([&, t] {
+                for (std::uint64_t i = 1; i <= 50; ++i) {
+                    const std::vector<OffsetCommit> c{
+                        {topic.id, static_cast<std::uint32_t>(t), i * 10, 1, ""}};
+                    if (!cat->commit_offsets("g" + std::to_string(t), c).ok()) {
+                        ++failures;
+                    }
+                }
+            });
+        }
+        threads.emplace_back([&] {
+            for (int i = 0; i < 10; ++i) {
+                if (!cat->create_topic("extra-" + std::to_string(i), 1, TopicConfig{}).ok()) {
+                    ++failures;
+                }
+            }
+        });
+        for (auto& th : threads) {
+            th.join();
+        }
+        EXPECT_EQ(failures.load(), 0);
+        for (int t = 0; t < 8; ++t) {
+            EXPECT_EQ(cat->committed_position("g" + std::to_string(t), topic.id,
+                                              static_cast<std::uint32_t>(t))
+                          ->offset,
+                      500U);
+        }
+        EXPECT_EQ(cat->list_topics().size(), 11U);
+        before = cat->state_copy();
+    }
+    auto dir = DataDirectory::open(fs, tmp / "data", DataDirectoryMode::open_existing).value();
+    CatalogRecovery rec;
+    auto cat = Catalog::open(*dir, clock, CatalogOptions{}, rec).value();
+    CatalogState after = cat->state_copy();
+    after.incarnation = before.incarnation;
+    EXPECT_EQ(after, before);
 }
 
 }  // namespace

@@ -178,13 +178,14 @@ Status Catalog::check_writable() const {
     return {};
 }
 
-Status Catalog::journal(const MetadataEntry& entry) {
-    RIVET_TRY(check_writable());
-    {
-        const std::shared_lock lock(state_mu_);
-        RIVET_TRY(check_entry(state_, entry));
-    }
+Error Catalog::fail_catalog(const Error& error) {
+    failed_.store(true);
+    const std::unique_lock lock(state_mu_);
+    failure_reason_ = error.to_string();
+    return unavailable(failure_reason_);
+}
 
+Result<std::size_t> Catalog::append_entry(const MetadataEntry& entry) {
     const Bytes value = encode_entry(entry);
     record::BatchBuilder builder(metadata_limits());
     RIVET_TRY(builder.add({.value = value, .timestamp_ms = clock_->wall_time_ms()}));
@@ -193,41 +194,120 @@ Status Catalog::journal(const MetadataEntry& entry) {
         record::decode_batch_header(batch, record::BatchLimits::kMaxBatchBytesCap,
                                     ErrorCode::internal)
             .value();
-
-    const auto fail_with = [&](const Error& error) {
-        failed_.store(true);
-        const std::unique_lock lock(state_mu_);
-        failure_reason_ = error.to_string();
-        return unavailable(failure_reason_);
-    };
     if (auto appended = log_->append(batch, header); !appended.ok()) {
         if (appended.code() == ErrorCode::no_space || appended.code() == ErrorCode::io_error) {
             // The log undid the partial write; nothing was journaled.
             return std::move(appended).error();
         }
-        return fail_with(appended.error());
+        return fail_catalog(appended.error());
     }
-    if (Status synced = log_->sync(); !synced.ok()) {
-        return fail_with(synced.error());
-    }
+    return batch.size();
+}
 
-    {
-        const std::unique_lock lock(state_mu_);
-        apply_checked_entry(state_, entry);
-    }
-    bytes_since_snapshot_ += batch.size();
+void Catalog::after_apply(std::size_t journaled_bytes) {
+    bytes_since_snapshot_ += journaled_bytes;
     if (bytes_since_snapshot_ >= options_.snapshot_after_bytes) {
-        // The entry is already durable; a snapshot failure only delays
+        // The entries are already durable; a snapshot failure only delays
         // compaction and is kept for diagnostics.
         if (Status snap = snapshot_locked(); !snap.ok()) {
             last_snapshot_error_ = snap.error().to_string();
         }
     }
+}
+
+Status Catalog::journal(const MetadataEntry& entry) {
+    RIVET_TRY(check_writable());
+    {
+        const std::shared_lock lock(state_mu_);
+        RIVET_TRY(check_entry(state_, entry));
+    }
+    RIVET_ASSIGN_OR_RETURN(const std::size_t bytes, append_entry(entry));
+    if (Status synced = log_->sync(); !synced.ok()) {
+        return fail_catalog(synced.error());
+    }
+    {
+        const std::unique_lock lock(state_mu_);
+        apply_checked_entry(state_, entry);
+    }
+    after_apply(bytes);
     return {};
 }
 
+Catalog::ExclusiveSection::ExclusiveSection(Catalog& catalog)
+    : catalog_(&catalog), lock_(catalog.write_mu_) {
+    ++catalog_->exclusive_waiting_;
+    catalog_->pipeline_cv_.wait(
+        lock_, [this] { return !catalog_->leader_active_ && catalog_->commit_queue_.empty(); });
+}
+
+Catalog::ExclusiveSection::~ExclusiveSection() {
+    --catalog_->exclusive_waiting_;
+    lock_.unlock();
+    catalog_->pipeline_cv_.notify_all();
+}
+
+void Catalog::lead(std::unique_lock<std::mutex>& lock) {
+    leader_active_ = true;
+    while (!commit_queue_.empty()) {
+        std::vector<PendingCommit*> batch(commit_queue_.begin(), commit_queue_.end());
+        commit_queue_.clear();
+        lock.unlock();
+
+        // Only the leader touches the log while leader_active_ is set, so
+        // the log's single-writer rule holds with write_mu_ released.
+        std::vector<std::size_t> appended(batch.size(), 0);
+        bool any = false;
+        for (std::size_t i = 0; i < batch.size(); ++i) {
+            if (failed_.load()) {
+                batch[i]->result = unavailable(failure_reason());
+                continue;
+            }
+            Result<std::size_t> bytes = append_entry(batch[i]->entry);
+            if (bytes.ok()) {
+                appended[i] = *bytes;
+                any = true;
+            } else {
+                batch[i]->result = std::move(bytes).error();
+            }
+        }
+        Status synced;
+        if (any && !failed_.load()) {
+            synced = log_->sync();
+            if (!synced.ok()) {
+                synced = fail_catalog(synced.error());
+            }
+        }
+
+        lock.lock();
+        std::size_t journaled = 0;
+        {
+            const std::unique_lock state_lock(state_mu_);
+            for (std::size_t i = 0; i < batch.size(); ++i) {
+                if (appended[i] == 0) {
+                    continue;
+                }
+                if (!synced.ok() || failed_.load()) {
+                    batch[i]->result = synced.ok() ? Status(unavailable(failure_reason_)) : synced;
+                    continue;
+                }
+                apply_checked_entry(state_, batch[i]->entry);
+                journaled += appended[i];
+            }
+        }
+        if (journaled > 0) {
+            after_apply(journaled);
+        }
+        for (PendingCommit* p : batch) {
+            p->done = true;
+        }
+        pipeline_cv_.notify_all();
+    }
+    leader_active_ = false;
+    pipeline_cv_.notify_all();
+}
+
 Status Catalog::snapshot() {
-    const std::scoped_lock write(write_mu_);
+    const ExclusiveSection exclusive(*this);
     RIVET_TRY(check_writable());
     return snapshot_locked();
 }
@@ -265,7 +345,7 @@ Result<TopicInfo> Catalog::create_topic(std::string_view name, std::uint32_t par
     }
     RIVET_TRY(config.validate());
 
-    const std::scoped_lock write(write_mu_);
+    const ExclusiveSection exclusive(*this);
     RIVET_TRY(check_writable());
     TopicInfo topic;
     {
@@ -302,7 +382,7 @@ Result<TopicInfo> Catalog::create_topic(std::string_view name, std::uint32_t par
 
 Result<TopicInfo> Catalog::update_topic_config(std::string_view name, const TopicConfig& config) {
     RIVET_TRY(config.validate());
-    const std::scoped_lock write(write_mu_);
+    const ExclusiveSection exclusive(*this);
     std::optional<TopicInfo> topic = find_topic(name);
     if (!topic) {
         return make_error(ErrorCode::unknown_topic, "topic '{}' does not exist", name);
@@ -320,7 +400,7 @@ Result<TopicInfo> Catalog::update_topic_config(std::string_view name, const Topi
 }
 
 Result<TopicInfo> Catalog::begin_delete_topic(std::string_view name) {
-    const std::scoped_lock write(write_mu_);
+    const ExclusiveSection exclusive(*this);
     TopicInfo topic;
     {
         const std::shared_lock lock(state_mu_);
@@ -340,7 +420,7 @@ Result<TopicInfo> Catalog::begin_delete_topic(std::string_view name) {
 }
 
 Status Catalog::finish_delete_topic(std::uint64_t topic_id) {
-    const std::scoped_lock write(write_mu_);
+    const ExclusiveSection exclusive(*this);
     return finish_delete_locked(topic_id);
 }
 
@@ -412,9 +492,12 @@ Status Catalog::commit_offsets(std::string_view group, std::span<const OffsetCom
                               c.metadata.size(), kMaxCommitMetadataBytes);
         }
     }
-    const std::scoped_lock write(write_mu_);
+    std::unique_lock lock(write_mu_);
+    // Yield to a waiting topic mutation so it cannot be starved by commits.
+    pipeline_cv_.wait(lock, [this] { return exclusive_waiting_ == 0; });
+    RIVET_TRY(check_writable());
     {
-        const std::shared_lock lock(state_mu_);
+        const std::shared_lock state_lock(state_mu_);
         for (const OffsetCommit& c : commits) {
             const TopicInfo* topic = state_.find_topic(c.topic_id);
             if (topic == nullptr) {
@@ -431,9 +514,18 @@ Status Catalog::commit_offsets(std::string_view group, std::span<const OffsetCom
             }
         }
     }
-    return journal(OffsetsCommitted{.group = std::string(group),
-                                    .commit_time_ms = clock_->wall_time_ms(),
-                                    .commits = {commits.begin(), commits.end()}});
+    PendingCommit mine{.entry = OffsetsCommitted{.group = std::string(group),
+                                                 .commit_time_ms = clock_->wall_time_ms(),
+                                                 .commits = {commits.begin(), commits.end()}}};
+    commit_queue_.push_back(&mine);
+    while (!mine.done) {
+        if (!leader_active_) {
+            lead(lock);
+        } else {
+            pipeline_cv_.wait(lock);
+        }
+    }
+    return mine.result;
 }
 
 std::optional<CommittedPosition> Catalog::committed_position(std::string_view group,
