@@ -1,0 +1,8 @@
+# Server tests: a real Broker on a scratch data directory behind a real Server
+# on 127.0.0.1, driven over TCP by a small client built on the protocol codecs.
+rivet_add_gtest(rivet_server_test
+  LABEL integration
+  TIMEOUT 120
+  SOURCES
+    server/conversions_test.cpp
+  LIBS rivet_server rivet_test_support)
