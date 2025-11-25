@@ -5,4 +5,5 @@ rivet_add_gtest(rivet_server_test
   TIMEOUT 120
   SOURCES
     server/conversions_test.cpp
+    server/dispatcher_test.cpp
   LIBS rivet_server rivet_test_support)
