@@ -6,6 +6,7 @@ rivet_add_gtest(rivet_server_test
   SOURCES
     server/conversions_test.cpp
     server/dispatcher_test.cpp
+    server/limits_test.cpp
     server/server_test.cpp
     support/test_client.cpp
   LIBS rivet_server rivet_test_support)

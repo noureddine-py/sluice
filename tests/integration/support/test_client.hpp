@@ -35,9 +35,12 @@ struct FetchedBatches {
 
 class TestClient {
   public:
-    // Connects to 127.0.0.1:port; connection_lost if that fails in time.
+    // Connects to 127.0.0.1:port; connection_lost if that fails in time. A
+    // small `receive_buffer_bytes` stops the kernel absorbing what the client
+    // does not read, so the server feels it at once.
     [[nodiscard]] static Result<std::unique_ptr<TestClient>> connect(
-        std::uint16_t port, std::chrono::milliseconds timeout = kWireTimeout);
+        std::uint16_t port, std::chrono::milliseconds timeout = kWireTimeout,
+        int receive_buffer_bytes = 0);
 
     TestClient();
     TestClient(const TestClient&) = delete;
@@ -103,6 +106,8 @@ class TestClient {
 
     [[nodiscard]] std::uint64_t next_id() noexcept { return next_id_++; }
 
+    // Ends the sending direction; the server may still answer.
+    void shutdown_send();
     void close();
 
   private:

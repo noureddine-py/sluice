@@ -88,7 +88,8 @@ class Session : public std::enable_shared_from_this<Session> {
     };
 
   public:
-    // `on_finished` runs from the destructor, on an I/O thread.
+    // `on_finished` runs from the destructor, on whichever thread drops the
+    // last reference; by then no coroutine of the session is running.
     [[nodiscard]] static std::shared_ptr<Session> create(std::unique_ptr<Transport> transport,
                                                          SessionEnvironment& environment,
                                                          std::function<void()> on_finished);
@@ -170,7 +171,12 @@ class Session : public std::enable_shared_from_this<Session> {
     void fail(Error error);
     void abort(std::string_view reason);
     void close_now();
+    // Ends every long-poll fetch in flight, repeating the cancellation until
+    // they have all finished.
     void cancel_long_polls();
+    // Emits cancellation to the fetches in flight; false if there are none.
+    bool signal_long_polls();
+    [[nodiscard]] asio::awaitable<void> keep_cancelling(std::shared_ptr<Session> self);
 
     SessionEnvironment& env_;
     std::unique_ptr<Transport> transport_;
@@ -183,6 +189,8 @@ class Session : public std::enable_shared_from_this<Session> {
     Signal changed_;  // notified on every change a coroutine may be waiting for
     asio::steady_timer watchdog_timer_;
     asio::steady_timer close_timer_;
+    asio::steady_timer cancel_timer_;
+    bool cancelling_ = false;
     MonoTime accepted_at_;
     MonoTime last_activity_;
     bool peer_closed_ = false;

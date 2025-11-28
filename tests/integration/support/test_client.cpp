@@ -21,9 +21,15 @@ TestClient::~TestClient() {
 }
 
 Result<std::unique_ptr<TestClient>> TestClient::connect(std::uint16_t port,
-                                                        std::chrono::milliseconds timeout) {
+                                                        std::chrono::milliseconds timeout,
+                                                        int receive_buffer_bytes) {
     auto client = std::make_unique<TestClient>();
     const asio::ip::tcp::endpoint endpoint(asio::ip::make_address("127.0.0.1"), port);
+    if (receive_buffer_bytes > 0) {
+        // Set before connecting so the window advertised from the start is small.
+        client->socket_.open(endpoint.protocol());
+        client->socket_.set_option(asio::socket_base::receive_buffer_size(receive_buffer_bytes));
+    }
     std::optional<asio::error_code> result;
     client->socket_.async_connect(endpoint, [&result](const asio::error_code& ec) { result = ec; });
     client->io_.run_for(timeout);
@@ -150,6 +156,11 @@ Result<FetchedBatches> TestClient::fetch(const protocol::FetchRequest& request,
                                          std::chrono::milliseconds timeout) {
     RIVET_ASSIGN_OR_RETURN(const protocol::Frame frame, this->request(request, timeout));
     return fetched_batches_of(frame);
+}
+
+void TestClient::shutdown_send() {
+    asio::error_code ignored;
+    socket_.shutdown(asio::ip::tcp::socket::shutdown_send, ignored);
 }
 
 void TestClient::close() {

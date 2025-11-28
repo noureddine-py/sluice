@@ -7,7 +7,7 @@
 #include <asio/co_spawn.hpp>
 #include <asio/post.hpp>
 #include <asio/redirect_error.hpp>
-#include <asio/system_error.hpp>
+#include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
 
 #include "base/assert.hpp"
@@ -31,6 +31,8 @@ constexpr std::size_t kMaxFramesPerWrite = 64;
 // the peer has not read yet.
 constexpr std::chrono::milliseconds kCloseLinger{1000};
 constexpr unsigned kMaxAuthenticationFailures = 5;
+// How often a closing session repeats the cancellation of its long polls.
+constexpr std::chrono::milliseconds kCancelRetry{10};
 
 std::string describe(const std::exception_ptr& error) {
     try {
@@ -68,6 +70,7 @@ Session::Session(Passkey, std::unique_ptr<Transport> transport, SessionEnvironme
       changed_(executor_),
       watchdog_timer_(executor_),
       close_timer_(executor_),
+      cancel_timer_(executor_),
       accepted_at_(SteadyClock::now()),
       last_activity_(accepted_at_),
       principal_(anonymous_principal()) {}
@@ -303,6 +306,9 @@ void Session::on_hello(const protocol::Frame& frame) {
     authenticated_ = !env_.authenticator.required();
     phase_ = Phase::open;
     last_activity_ = SteadyClock::now();
+    // The watchdog may be sleeping until the handshake deadline; wake it to
+    // re-arm for the idle timeout.
+    watchdog_timer_.cancel();
     decoder_.set_max_payload_size(env_.config.max_payload_size);
     respond(frame.header, ok_payload(protocol::HelloResponse{
                               .version = *version,
@@ -405,19 +411,13 @@ asio::awaitable<void> Session::run_request([[maybe_unused]] std::shared_ptr<Sess
         co_return;  // nobody is left to answer; the request was not applied
     }
 
+    // Cancellation must reach the broker as a result, never as an exception:
+    // with Asio's default, the next co_await after a cancellation throws,
+    // and an exception unwinding through Broker::fetch skips its cleanup.
+    co_await asio::this_coro::throw_if_cancelled(false);
     const RequestContext context{.principal = principal_,
                                  .client_max_payload = client_max_payload_};
-    Bytes response;
-    try {
-        response = co_await env_.dispatcher.execute(request, payload, context);
-    } catch (const asio::system_error& e) {
-        // A long poll cancelled by a closing session may surface as an
-        // aborted operation rather than as a result.
-        if (e.code() != asio::error::operation_aborted || accepting()) {
-            throw;
-        }
-        response = error_payload(make_error(ErrorCode::unavailable, "the connection is closing"));
-    }
+    Bytes response = co_await env_.dispatcher.execute(request, payload, context);
     respond(header, std::move(response));
 }
 
@@ -508,7 +508,7 @@ asio::awaitable<void> Session::drain_and_close(std::shared_ptr<Session> self,
     while (phase_ == Phase::closing && !in_flight_.empty() && before(deadline)) {
         co_await changed_.wait();
     }
-    if (!in_flight_.empty()) {
+    if (phase_ == Phase::closing && !in_flight_.empty()) {
         obs::log_warn("drain_deadline_expired",
                       {{"peer", transport_->peer()}, {"in_flight", in_flight_.size()}});
     }
@@ -555,12 +555,41 @@ void Session::close_now() {
     changed_.notify_all();
 }
 
-void Session::cancel_long_polls() {
+bool Session::signal_long_polls() {
+    bool any = false;
     for (auto& [id, request] : in_flight_) {
         if (request.type == MessageType::fetch) {
             request.cancel->emit(asio::cancellation_type::terminal);
+            any = true;
         }
     }
+    return any;
+}
+
+void Session::cancel_long_polls() {
+    if (!signal_long_polls() || cancelling_) {
+        return;
+    }
+    cancelling_ = true;
+    auto self = shared_from_this();
+    asio::co_spawn(executor_, keep_cancelling(self), [self](const std::exception_ptr& error) {
+        if (error) {
+            obs::log_error("session_exception",
+                           {{"peer", self->transport_->peer()}, {"what", describe(error)}});
+        }
+    });
+}
+
+asio::awaitable<void> Session::keep_cancelling([[maybe_unused]] std::shared_ptr<Session> self) {
+    // A fetch notices cancellation only while it waits for data, so one that
+    // was reading from storage when it was cancelled is told again until it
+    // has finished.
+    do {
+        cancel_timer_.expires_after(kCancelRetry);
+        asio::error_code ignored;
+        co_await cancel_timer_.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+    } while (signal_long_polls());
+    cancelling_ = false;
 }
 
 }  // namespace rivet::server
