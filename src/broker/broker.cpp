@@ -310,6 +310,7 @@ asio::awaitable<Result<AppendAck>> Broker::publish(std::string topic, std::uint3
         const std::shared_lock lock(topics_mu_);
         limits = runtime->limits;
     }
+
     // Checksum verification of a multi-megabyte batch is real CPU work; it
     // runs on the pool rather than the session's network thread.
     RIVET_ASSIGN_OR_CO_RETURN(
@@ -325,6 +326,9 @@ asio::awaitable<Result<FetchResult>> Broker::fetch(std::string topic, std::uint3
                                                    std::uint32_t max_response_bytes) {
     RIVET_ASSIGN_OR_CO_RETURN(const std::shared_ptr<PartitionWorker> worker,
                               find_partition(topic, partition));
+    // Cancellation is reported as a result, never thrown: an exception
+    // would skip the waiter clean-up below.
+    co_await asio::this_coro::throw_if_cancelled(false);
     max_wait = std::clamp(max_wait, std::chrono::milliseconds::zero(), config_.max_fetch_wait);
     const MonoTime deadline = SteadyClock::now() + max_wait;
     const auto executor = co_await asio::this_coro::executor;
@@ -349,8 +353,21 @@ asio::awaitable<Result<FetchResult>> Broker::fetch(std::string topic, std::uint3
         }
 
         // Long poll: wait for the HWM to pass `offset` or for the deadline.
+        // The registration is removed on every path, including destruction
+        // of this coroutine, because the notifier would otherwise keep a
+        // timer bound to the caller's executor alive.
         auto timer = std::make_shared<asio::steady_timer>(executor, deadline);
-        const DataNotifier::Registration registration = worker->notifier().add(offset, timer);
+        struct Registration {
+            DataNotifier* notifier;
+            DataNotifier::Registration entry;
+            ~Registration() { notifier->remove(entry); }
+        } const registration{&worker->notifier(), worker->notifier().add(offset, timer)};
+        // A cancellation that arrived while the read ran on the pool was not
+        // delivered to any operation, but the state records it.
+        if ((co_await asio::this_coro::cancellation_state).cancelled()
+            != asio::cancellation_type::none) {
+            co_return make_error(ErrorCode::cancelled, "fetch cancelled");
+        }
         // Re-check after registering so a notification that raced with the
         // registration cannot be missed.
         if (worker->log().offsets().high_watermark <= offset
@@ -358,9 +375,8 @@ asio::awaitable<Result<FetchResult>> Broker::fetch(std::string topic, std::uint3
             asio::error_code ec;
             co_await timer->async_wait(asio::redirect_error(asio::use_awaitable, ec));
         }
-        worker->notifier().remove(registration);
-        const asio::cancellation_state cancellation = co_await asio::this_coro::cancellation_state;
-        if (cancellation.cancelled() != asio::cancellation_type::none) {
+        if ((co_await asio::this_coro::cancellation_state).cancelled()
+            != asio::cancellation_type::none) {
             co_return make_error(ErrorCode::cancelled, "fetch cancelled");
         }
         if (Result<std::shared_ptr<TopicRuntime>> still = find_runtime(topic); !still.ok()) {
@@ -498,8 +514,8 @@ std::optional<consumer::GroupDescription> Broker::describe_group(std::string_vie
 
 void Broker::collect_metrics(obs::MetricsWriter& out) const {
     struct TopicTotals {
-        double size = 0, failed = 0, pending_appends = 0, pending_bytes = 0, acks_durable = 0,
-               acks_written = 0, append_errors = 0, syncs = 0, sync_failures = 0,
+        double size = 0, failed = 0, pending_appends = 0, pending_bytes = 0, parked = 0,
+               acks_durable = 0, acks_written = 0, append_errors = 0, syncs = 0, sync_failures = 0,
                retention_segments = 0, retention_bytes = 0;
     };
     std::map<std::string, TopicTotals> totals;
@@ -523,6 +539,7 @@ void Broker::collect_metrics(obs::MetricsWriter& out) const {
                 t.failed += log.state() == storage::PartitionState::failed ? 1 : 0;
                 t.pending_appends += static_cast<double>(worker->pending_appends());
                 t.pending_bytes += static_cast<double>(worker->pending_bytes());
+                t.parked += static_cast<double>(worker->notifier().waiting());
                 t.acks_durable += relaxed(c.acks_durable);
                 t.acks_written += relaxed(c.acks_written);
                 t.append_errors += relaxed(c.append_errors);
@@ -554,6 +571,8 @@ void Broker::collect_metrics(obs::MetricsWriter& out) const {
          &TopicTotals::pending_appends);
     each("rivet_topic_pending_append_bytes", "Batch bytes admitted but not yet acknowledged", false,
          &TopicTotals::pending_bytes);
+    each("rivet_topic_parked_fetches", "Long-poll fetches waiting for data", false,
+         &TopicTotals::parked);
     each("rivet_publish_acks_durable_total", "Batches acknowledged after fdatasync", true,
          &TopicTotals::acks_durable);
     each("rivet_publish_acks_written_total", "Batches acknowledged after write (os-buffered)", true,

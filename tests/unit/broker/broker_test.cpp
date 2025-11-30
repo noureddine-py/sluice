@@ -3,7 +3,11 @@
 #include <chrono>
 #include <future>
 
+#include <asio/bind_cancellation_slot.hpp>
+#include <asio/cancellation_signal.hpp>
 #include <asio/co_spawn.hpp>
+#include <asio/io_context.hpp>
+#include <asio/steady_timer.hpp>
 #include <asio/use_future.hpp>
 #include <gtest/gtest.h>
 
@@ -305,6 +309,31 @@ TEST_F(BrokerTest, DeduplicationStateSurvivesRestartWithinTheActiveSegment) {
     EXPECT_EQ(retry->base_offset, 2U) << "recognised from the recovered active segment";
     EXPECT_EQ(fetch("idem", 0, 0)->high_watermark, 4U);
     EXPECT_TRUE(run(broker_->publish("idem", 0, producer_batch(id, 2, 1))).ok());
+}
+
+TEST_F(BrokerTest, CancelledLongPollReturnsPromptlyAndUnregisters) {
+    create("quiet", 1);
+    asio::io_context io;
+    asio::cancellation_signal cancel;
+    std::optional<Result<FetchResult>> outcome;
+    asio::co_spawn(io, broker_->fetch("quiet", 0, 0, 1U << 20U, 20s, kReceiveLimit),
+                   asio::bind_cancellation_slot(
+                       cancel.slot(), [&](const std::exception_ptr& e, Result<FetchResult> r) {
+                           EXPECT_FALSE(e) << "cancellation must not throw out of fetch";
+                           outcome = std::move(r);
+                       }));
+    asio::steady_timer later(io, 100ms);
+    later.async_wait([&](const asio::error_code&) { cancel.emit(asio::cancellation_type::all); });
+    const auto started = std::chrono::steady_clock::now();
+    io.run();
+    ASSERT_TRUE(outcome.has_value());
+    EXPECT_EQ(outcome->code(), ErrorCode::cancelled);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 5s);
+    obs::MetricsRegistry registry;
+    registry.add_collector([this](obs::MetricsWriter& w) { broker_->collect_metrics(w); });
+    EXPECT_NE(registry.render_prometheus().find("rivet_topic_parked_fetches{topic=\"quiet\"} 0\n"),
+              std::string::npos)
+        << "the cancelled fetch left no registration behind";
 }
 
 TEST_F(BrokerTest, MetricsReportAcksSyncsAndConsumerLag) {
