@@ -26,6 +26,7 @@ PartitionWorker::PartitionWorker(Passkey, std::unique_ptr<storage::PartitionLog>
       strand_(asio::make_strand(pool)),
       options_(options),
       sync_signal_(strand_, asio::steady_timer::time_point::max()),
+      turn_signal_(strand_, asio::steady_timer::time_point::max()),
       background_timer_(strand_),
       producers_(options.producers) {
     producers_.rebuild(recovered_producers, SteadyClock::now());
@@ -37,6 +38,12 @@ Error PartitionWorker::closed_error() const {
 }
 
 asio::awaitable<Result<AppendAck>> PartitionWorker::submit_append(Bytes batch,
+                                                                  record::BatchHeader header) {
+    const std::uint64_t turn = reserve_append_turn();
+    co_return co_await submit_append(turn, std::move(batch), header);
+}
+
+asio::awaitable<Result<AppendAck>> PartitionWorker::submit_append(std::uint64_t turn, Bytes batch,
                                                                   record::BatchHeader header) {
     auto self = shared_from_this();
     const std::size_t size = batch.size();
@@ -55,12 +62,31 @@ asio::awaitable<Result<AppendAck>> PartitionWorker::submit_append(Bytes batch,
     const std::size_t bytes = pending_bytes_.fetch_add(size) + size;
     const Admission admission{this, size};
     if (appends > options_.max_pending_appends || bytes > options_.max_pending_bytes) {
+        release_append_turn(turn);
         co_return make_error(ErrorCode::resource_exhausted,
                              "partition append queue is full ({} appends, {} bytes pending)",
                              appends - 1, bytes - size);
     }
-    co_return co_await asio::co_spawn(strand_, append_on_strand(std::move(batch), header),
+    co_return co_await asio::co_spawn(strand_, append_on_strand(turn, std::move(batch), header),
                                       asio::use_awaitable);
+}
+
+void PartitionWorker::release_append_turn(std::uint64_t turn) {
+    asio::post(strand_, [self = shared_from_this(), turn] {
+        if (turn == self->next_turn_) {
+            self->advance_turn();
+        } else if (turn > self->next_turn_) {
+            self->released_.insert(turn);
+        }
+    });
+}
+
+void PartitionWorker::advance_turn() {
+    ++next_turn_;
+    while (released_.erase(next_turn_) != 0) {
+        ++next_turn_;
+    }
+    turn_signal_.cancel();
 }
 
 asio::awaitable<Status> PartitionWorker::wait_for_next_sync() {
@@ -86,12 +112,30 @@ asio::awaitable<Status> PartitionWorker::wait_for_next_sync() {
     co_return Status{};
 }
 
-asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(Bytes batch,
+asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(std::uint64_t turn,
+                                                                     Bytes batch,
                                                                      record::BatchHeader header) {
     auto self = shared_from_this();
+    while (!closed_ && next_turn_ != turn) {
+        asio::error_code ignored;
+        co_await turn_signal_.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+    }
     if (closed_) {
         co_return closed_error();
     }
+    // It is this append's turn. Every path below hands the turn on before it
+    // can suspend again, so later appends never wait behind a sync.
+    struct Turn {
+        PartitionWorker* worker;
+        bool passed = false;
+        void pass() {
+            if (!passed) {
+                passed = true;
+                worker->advance_turn();
+            }
+        }
+        ~Turn() { pass(); }
+    } current_turn{this};
     const AckLevel level = log_->durability() == storage::Durability::os_buffered
                                ? AckLevel::written
                                : AckLevel::durable;
@@ -104,6 +148,7 @@ asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(Bytes batch
             // A retry is never acknowledged more strongly than its original:
             // if the original is written but not yet visible, wait for the
             // sync that covers it.
+            current_turn.pass();
             if (decision.base_offset + decision.record_count > log_->offsets().high_watermark) {
                 RIVET_CO_TRY(co_await wait_for_next_sync());
             }
@@ -125,6 +170,7 @@ asio::awaitable<Result<AppendAck>> PartitionWorker::append_on_strand(Bytes batch
     const AppendAck ack{.base_offset = appended->base_offset,
                         .record_count = appended->record_count,
                         .level = level};
+    current_turn.pass();
     if (appended->visible) {
         notifier_.notify(log_->offsets().high_watermark);
         counters_.acks_written.fetch_add(1, std::memory_order_relaxed);
@@ -236,6 +282,7 @@ asio::awaitable<void> PartitionWorker::close(ErrorCode reason) {
     closed_ = true;
     close_reason_ = reason;
     sync_signal_.cancel();
+    turn_signal_.cancel();
     background_timer_.cancel();
     notifier_.notify_all();
 }

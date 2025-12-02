@@ -310,14 +310,29 @@ asio::awaitable<Result<AppendAck>> Broker::publish(std::string topic, std::uint3
         const std::shared_lock lock(topics_mu_);
         limits = runtime->limits;
     }
-
+    // Reserve the append turn before the first suspension, so concurrent
+    // publishes to one partition append in the order they arrived even though
+    // validation runs on the pool. The guard releases the turn if this
+    // publish never reaches the append.
+    const std::shared_ptr<PartitionWorker>& worker = runtime->partitions[partition];
+    struct TurnGuard {
+        PartitionWorker* worker;
+        std::optional<std::uint64_t> turn;
+        ~TurnGuard() {
+            if (turn) {
+                worker->release_append_turn(*turn);
+            }
+        }
+    } guard{worker.get(), worker->reserve_append_turn()};
     // Checksum verification of a multi-megabyte batch is real CPU work; it
     // runs on the pool rather than the session's network thread.
     RIVET_ASSIGN_OR_CO_RETURN(
         const record::BatchHeader header, co_await on_pool(pool_, [&batch, &limits] {
             return record::validate_batch(batch, limits, ErrorCode::corrupt_data);
         }));
-    co_return co_await runtime->partitions[partition]->submit_append(std::move(batch), header);
+    const std::uint64_t turn = *guard.turn;
+    guard.turn.reset();
+    co_return co_await worker->submit_append(turn, std::move(batch), header);
 }
 
 asio::awaitable<Result<FetchResult>> Broker::fetch(std::string topic, std::uint32_t partition,

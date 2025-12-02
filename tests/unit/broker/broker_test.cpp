@@ -311,6 +311,55 @@ TEST_F(BrokerTest, DeduplicationStateSurvivesRestartWithinTheActiveSegment) {
     EXPECT_TRUE(run(broker_->publish("idem", 0, producer_batch(id, 2, 1))).ok());
 }
 
+// Publishes started in order on one executor (as a connection issues them)
+// append in that order, although validation of each runs on the pool and
+// larger batches take longer to validate.
+TEST_F(BrokerTest, ConcurrentPublishesAppendInIssueOrder) {
+    create("ordered", 1);
+    asio::io_context io;
+    constexpr int kPublishes = 60;
+    std::vector<std::uint64_t> base(kPublishes, 0);
+    std::atomic<int> failures{0};
+    for (int i = 0; i < kPublishes; ++i) {
+        // Alternate large and small batches so validation times differ.
+        const std::uint32_t records = i % 2 == 0 ? 400 : 1;
+        asio::co_spawn(io, broker_->publish("ordered", 0, make_numbered_batch(0, records)),
+                       [&, i](const std::exception_ptr& e, const Result<AppendAck>& r) {
+                           if (e || !r.ok()) {
+                               ++failures;
+                           } else {
+                               base[static_cast<std::size_t>(i)] = r->base_offset;
+                           }
+                       });
+    }
+    io.run();
+    EXPECT_EQ(failures.load(), 0);
+    for (int i = 1; i < kPublishes; ++i) {
+        EXPECT_LT(base[static_cast<std::size_t>(i - 1)], base[static_cast<std::size_t>(i)])
+            << "publish " << i << " was appended before publish " << i - 1;
+    }
+}
+
+TEST_F(BrokerTest, RejectedPublishDoesNotBlockLaterOnes) {
+    create("ordered", 1);
+    asio::io_context io;
+    Bytes corrupt = make_numbered_batch(0, 2);
+    corrupt.back() ^= std::byte{1};
+    std::vector<ErrorCode> codes(3, ErrorCode::internal);
+    std::vector<Bytes> batches{make_numbered_batch(0, 1), std::move(corrupt),
+                               make_numbered_batch(0, 1)};
+    for (std::size_t i = 0; i < batches.size(); ++i) {
+        asio::co_spawn(
+            io, broker_->publish("ordered", 0, std::move(batches[i])),
+            [&, i](const std::exception_ptr&, const Result<AppendAck>& r) { codes[i] = r.code(); });
+    }
+    io.run();
+    EXPECT_EQ(codes[0], ErrorCode::ok);
+    EXPECT_EQ(codes[1], ErrorCode::corrupt_data);
+    EXPECT_EQ(codes[2], ErrorCode::ok) << "the released turn is skipped";
+    EXPECT_EQ(fetch("ordered", 0, 0)->high_watermark, 2U);
+}
+
 TEST_F(BrokerTest, CancelledLongPollReturnsPromptlyAndUnregisters) {
     create("quiet", 1);
     asio::io_context io;

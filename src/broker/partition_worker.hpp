@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 
@@ -113,6 +114,19 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
     [[nodiscard]] asio::awaitable<Result<AppendAck>> submit_append(Bytes batch,
                                                                    record::BatchHeader header);
 
+    // Append ordering. Appends are applied in the order their turns were
+    // reserved, so a caller that must do asynchronous work before appending
+    // (the broker validates batches on the pool) reserves a turn first,
+    // preserving the order in which requests arrived (delivery.md section 2).
+    // Every reserved turn must be either submitted or released; a released
+    // turn is skipped.
+    [[nodiscard]] std::uint64_t reserve_append_turn() noexcept {
+        return next_ticket_.fetch_add(1, std::memory_order_relaxed);
+    }
+    [[nodiscard]] asio::awaitable<Result<AppendAck>> submit_append(std::uint64_t turn, Bytes batch,
+                                                                   record::BatchHeader header);
+    void release_append_turn(std::uint64_t turn);
+
     // Starts the background sync (os_buffered) and maintenance loop.
     void start();
 
@@ -135,8 +149,10 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
     void set_retention(const storage::RetentionPolicy& retention);
 
   private:
-    [[nodiscard]] asio::awaitable<Result<AppendAck>> append_on_strand(Bytes batch,
+    [[nodiscard]] asio::awaitable<Result<AppendAck>> append_on_strand(std::uint64_t turn,
+                                                                      Bytes batch,
                                                                       record::BatchHeader header);
+    void advance_turn();
     void run_sync();
     // Waits (on the strand) until a sync that began after this call has
     // finished. storage_failure if that sync failed; the close reason if the
@@ -153,10 +169,14 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
 
     std::atomic<std::size_t> pending_appends_{0};
     std::atomic<std::size_t> pending_bytes_{0};
+    std::atomic<std::uint64_t> next_ticket_{0};
     PartitionCounters counters_;
 
     // Strand-only state.
     asio::steady_timer sync_signal_;
+    asio::steady_timer turn_signal_;    // woken whenever next_turn_ advances
+    std::uint64_t next_turn_ = 0;       // the turn whose append may run now
+    std::set<std::uint64_t> released_;  // turns released before they came up
     asio::steady_timer background_timer_;
     bool sync_scheduled_ = false;
     std::uint64_t started_sync_epoch_ = 0;    // last sync begun
