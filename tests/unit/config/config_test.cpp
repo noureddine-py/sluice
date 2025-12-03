@@ -92,7 +92,7 @@ TEST(Settings, SchemaDefaultsSatisfyTheirOwnRanges) {
 
 TEST(Settings, DefaultsAreValidAndDocumentedValues) {
     const DaemonSettings d = default_settings();
-    EXPECT_EQ(d.port, 7400U);
+    EXPECT_EQ(d.port, 7480U);
     EXPECT_EQ(d.listen_address, "127.0.0.1");
     EXPECT_EQ(d.max_payload_size, 16ULL << 20U);
     EXPECT_EQ(d.handshake_timeout, 10s);

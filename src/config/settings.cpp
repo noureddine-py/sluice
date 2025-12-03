@@ -44,30 +44,30 @@ const std::array kOptions = {
            0, "",
            "Address to listen on. Anything other than a loopback address requires TLS, or "
            "allow_insecure_remote = true."},
-    Option{"server.port", Kind::integer, &DaemonSettings::port, "7400", 0, 65535, "",
+    Option{"server.port", Kind::integer, &DaemonSettings::port, "7480", 0, 65535, "",
            "TCP port. 0 picks a free port (useful for tests; the chosen port is logged)."},
     Option{"server.io_threads", Kind::integer, &DaemonSettings::io_threads, "2", 1, 256, "",
            "Threads running network I/O and request dispatch."},
     Option{"server.max_connections", Kind::integer, &DaemonSettings::max_connections, "1024", 1,
            100'000, "", "Connections accepted at once; excess connections are refused."},
     Option{"server.max_in_flight_requests", Kind::integer, &DaemonSettings::max_in_flight_requests,
-           "64", 1, 4096, "",
+           "32", 1, 4096, "",
            "Outstanding requests per connection. Beyond this the server stops reading the "
            "connection until responses complete."},
     Option{"server.max_payload_size", Kind::size, &DaemonSettings::max_payload_size, "16MiB",
            64 * KiB, 64 * MiB, "",
            "Largest request payload accepted, advertised to clients in Hello."},
-    Option{"server.outbound_queue_bytes", Kind::size, &DaemonSettings::outbound_queue_bytes,
-           "32MiB", 64 * KiB, 1 * GiB, "",
+    Option{"server.outbound_queue_bytes", Kind::size, &DaemonSettings::outbound_queue_bytes, "8MiB",
+           64 * KiB, 1 * GiB, "",
            "Response bytes queued per connection before the server stops reading from it "
            "(bounds memory used by slow consumers)."},
     Option{"server.handshake_timeout", Kind::duration, &DaemonSettings::handshake_timeout, "10s",
            100, 300'000, "", "Time a new connection has to complete Hello."},
-    Option{"server.idle_timeout", Kind::duration, &DaemonSettings::idle_timeout, "5m", 1'000,
+    Option{"server.idle_timeout", Kind::duration, &DaemonSettings::idle_timeout, "10m", 1'000,
            static_cast<std::uint64_t>(kDay), "",
            "A connection with no request in flight and no traffic for this long is closed."},
-    Option{"server.drain_timeout", Kind::duration, &DaemonSettings::drain_timeout, "10s", 0,
-           300'000, "", "How long orderly shutdown waits for in-flight requests."},
+    Option{"server.drain_timeout", Kind::duration, &DaemonSettings::drain_timeout, "5s", 0, 300'000,
+           "", "How long orderly shutdown waits for in-flight requests."},
     Option{"server.allow_insecure_remote", Kind::boolean, &DaemonSettings::allow_insecure_remote,
            "false", 0, 0, "",
            "Permit plaintext connections on a non-loopback address. Development only; never "
@@ -144,7 +144,7 @@ const std::array kOptions = {
            "127.0.0.1", 0, 0, "",
            "Address for the operational HTTP endpoint. It has no authentication; keep it on "
            "loopback or a management network."},
-    Option{"metrics.port", Kind::integer, &DaemonSettings::metrics_port, "7401", 0, 65535, "",
+    Option{"metrics.port", Kind::integer, &DaemonSettings::metrics_port, "7481", 0, 65535, "",
            "Port for the operational HTTP endpoint; 0 picks a free port."},
 };
 

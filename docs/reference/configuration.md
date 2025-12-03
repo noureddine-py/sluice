@@ -13,15 +13,15 @@ Sizes take `B`, `KiB`, `MiB`, `GiB`; durations take `ms`, `s`, `m`, `h`,
 | Option | Type | Default | Range | Description |
 | --- | --- | --- | --- | --- |
 | `listen_address` | string | `127.0.0.1` |  | Address to listen on. Anything other than a loopback address requires TLS, or allow_insecure_remote = true. |
-| `port` | integer | `7400` | 0 – 65535 | TCP port. 0 picks a free port (useful for tests; the chosen port is logged). |
+| `port` | integer | `7480` | 0 – 65535 | TCP port. 0 picks a free port (useful for tests; the chosen port is logged). |
 | `io_threads` | integer | `2` | 1 – 256 | Threads running network I/O and request dispatch. |
 | `max_connections` | integer | `1024` | 1 – 100000 | Connections accepted at once; excess connections are refused. |
-| `max_in_flight_requests` | integer | `64` | 1 – 4096 | Outstanding requests per connection. Beyond this the server stops reading the connection until responses complete. |
+| `max_in_flight_requests` | integer | `32` | 1 – 4096 | Outstanding requests per connection. Beyond this the server stops reading the connection until responses complete. |
 | `max_payload_size` | size | `16MiB` | 64KiB – 64MiB | Largest request payload accepted, advertised to clients in Hello. |
-| `outbound_queue_bytes` | size | `32MiB` | 64KiB – 1GiB | Response bytes queued per connection before the server stops reading from it (bounds memory used by slow consumers). |
+| `outbound_queue_bytes` | size | `8MiB` | 64KiB – 1GiB | Response bytes queued per connection before the server stops reading from it (bounds memory used by slow consumers). |
 | `handshake_timeout` | duration | `10s` | 100ms – 5m | Time a new connection has to complete Hello. |
-| `idle_timeout` | duration | `5m` | 1s – 1d | A connection with no request in flight and no traffic for this long is closed. |
-| `drain_timeout` | duration | `10s` | 0ms – 5m | How long orderly shutdown waits for in-flight requests. |
+| `idle_timeout` | duration | `10m` | 1s – 1d | A connection with no request in flight and no traffic for this long is closed. |
+| `drain_timeout` | duration | `5s` | 0ms – 5m | How long orderly shutdown waits for in-flight requests. |
 | `allow_insecure_remote` | bool | `false` |  | Permit plaintext connections on a non-loopback address. Development only; never a supported production configuration. |
 
 ## [storage]
@@ -80,4 +80,4 @@ Sizes take `B`, `KiB`, `MiB`, `GiB`; durations take `ms`, `s`, `m`, `h`,
 | --- | --- | --- | --- | --- |
 | `enabled` | bool | `true` |  | Serve /metrics, /livez and /readyz over HTTP. |
 | `listen_address` | string | `127.0.0.1` |  | Address for the operational HTTP endpoint. It has no authentication; keep it on loopback or a management network. |
-| `port` | integer | `7401` | 0 – 65535 | Port for the operational HTTP endpoint; 0 picks a free port. |
+| `port` | integer | `7481` | 0 – 65535 | Port for the operational HTTP endpoint; 0 picks a free port. |
