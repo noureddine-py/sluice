@@ -13,9 +13,9 @@ namespace {
 using namespace std::chrono_literals;
 
 config::DaemonSettings settings_for(const test::TempDir& dir, const std::string& extra = "") {
-    auto s =
-        config::load_settings_text("[storage]\ndata_dir = \"" + (dir / "data").string()
-                                   + "\"\ncreate_data_dir = true\n[metrics]\nport = 0\n" + extra);
+    auto s = config::load_settings_text(
+        "[server]\nport = 0\n[storage]\ndata_dir = \"" + (dir / "data").string()
+        + "\"\ncreate_data_dir = true\n[metrics]\nport = 0\n" + extra);
     EXPECT_TRUE(s.ok()) << s.error().to_string();
     return std::move(s).value();
 }
@@ -71,6 +71,20 @@ TEST(Daemon, SecondDaemonOnSameDataDirectoryFailsToStart) {
     auto second = Daemon::start(settings_for(dir));
     ASSERT_FALSE(second.ok());
     EXPECT_EQ(second.code(), ErrorCode::unavailable);
+}
+
+TEST(Daemon, RefusesPlaintextRemoteListenerUnlessExplicitlyAllowed) {
+    test::TempDir dir;
+    auto s = settings_for(dir);
+    s.listen_address = "0.0.0.0";
+    const auto refused = Daemon::start(s);
+    ASSERT_FALSE(refused.ok());
+    EXPECT_EQ(refused.code(), ErrorCode::invalid_argument);
+    EXPECT_NE(refused.error().message().find("allow_insecure_remote"), std::string::npos);
+    s.allow_insecure_remote = true;
+    auto allowed = Daemon::start(s);
+    ASSERT_TRUE(allowed.ok()) << allowed.error().to_string();
+    EXPECT_NE((*allowed)->port(), 0);
 }
 
 TEST(Daemon, UnusableMetricsAddressFailsCleanly) {

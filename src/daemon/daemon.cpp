@@ -53,8 +53,49 @@ catalog::TopicConfig topic_defaults_from(const config::DaemonSettings& s) {
     return t;
 }
 
+server::ServerConfig server_config_from(const config::DaemonSettings& s) {
+    server::ServerConfig c;
+    c.listen_address = s.listen_address;
+    c.port = static_cast<std::uint16_t>(s.port);
+    c.io_threads = s.io_threads;
+    c.max_connections = s.max_connections;
+    c.handshake_timeout = s.handshake_timeout;
+    c.idle_timeout = s.idle_timeout;
+    c.max_in_flight_requests = static_cast<std::uint32_t>(s.max_in_flight_requests);
+    c.max_payload_size = static_cast<std::uint32_t>(s.max_payload_size);
+    c.max_outbound_bytes = s.outbound_queue_bytes;
+    c.drain_timeout = s.drain_timeout;
+    c.topic_defaults = topic_defaults_from(s);
+    return c;
+}
+
+Status check_transport_policy(const config::DaemonSettings& s) {
+    asio::error_code ec;
+    const asio::ip::address address = asio::ip::make_address(s.listen_address, ec);
+    if (ec) {
+        return make_error(ErrorCode::invalid_argument, "server.listen_address '{}': {}",
+                          s.listen_address, ec.message());
+    }
+    if (!address.is_loopback() && !s.allow_insecure_remote) {
+        return make_error(ErrorCode::invalid_argument,
+                          "server.listen_address {} is not a loopback address; remote clients "
+                          "need TLS, which this build does not configure. Set "
+                          "server.allow_insecure_remote = true only for development on a "
+                          "trusted network",
+                          s.listen_address);
+    }
+    return {};
+}
+
 Daemon::Daemon(Passkey, const config::DaemonSettings& settings)
-    : settings_(settings), topic_defaults_(topic_defaults_from(settings)) {}
+    : settings_(settings),
+      topic_defaults_(topic_defaults_from(settings)),
+      signals_(admin_io_, SIGINT, SIGTERM),
+      signal_future_(signal_received_.get_future()) {
+    signals_.async_wait([this](const asio::error_code& ec, int signal) {
+        signal_received_.set_value(ec ? 0 : signal);
+    });
+}
 
 Result<std::unique_ptr<Daemon>> Daemon::start(const config::DaemonSettings& settings,
                                               const Clock& clock) {
@@ -63,6 +104,8 @@ Result<std::unique_ptr<Daemon>> Daemon::start(const config::DaemonSettings& sett
         obs::logger().set_level(level);
     }
     RIVET_TRY(topic_defaults_from(settings).validate());
+    RIVET_TRY(check_transport_policy(settings));
+    RIVET_TRY(server_config_from(settings).validate());
     auto daemon = std::make_unique<Daemon>(Passkey{}, settings);
     if (Status started = daemon->start_components(clock); !started.ok()) {
         daemon->stop();
@@ -96,7 +139,32 @@ Status Daemon::start_components(const Clock& clock) {
                   {{"opened", recovery.partitions_opened}, {"failed", recovery.partitions_failed}});
     broker_->start();
 
-    metrics_.add_collector([this](obs::MetricsWriter& w) { broker_->collect_metrics(w); });
+    RIVET_ASSIGN_OR_RETURN(server_,
+                           server::Server::create(server_config_from(settings_), *broker_));
+    server_->start();
+    if (!asio::ip::make_address(settings_.listen_address).is_loopback()) {
+        obs::log_warn("insecure_remote_listener",
+                      {{"address", settings_.listen_address},
+                       {"reason", "allow_insecure_remote is set; traffic is unencrypted"}});
+    }
+    obs::log_info("server_listening",
+                  {{"address", settings_.listen_address}, {"port", server_->port()}});
+
+    metrics_.add_collector([this](obs::MetricsWriter& w) {
+        broker_->collect_metrics(w);
+        const server::ServerStats s = server_->stats();
+        w.gauge("rivet_connections_active", "Open client connections", {},
+                static_cast<double>(s.active_connections));
+        w.counter("rivet_connections_accepted_total", "Client connections accepted", {},
+                  static_cast<double>(s.accepted_connections));
+        w.counter("rivet_connections_rejected_total",
+                  "Connections turned away at the connection limit", {},
+                  static_cast<double>(s.rejected_connections));
+        w.gauge("rivet_requests_in_flight", "Requests being processed", {},
+                static_cast<double>(s.in_flight_requests));
+        w.gauge("rivet_outbound_queued_bytes", "Response bytes queued across connections", {},
+                static_cast<double>(s.outbound_bytes));
+    });
 
     admin_work_.emplace(asio::make_work_guard(admin_io_));
     admin_thread_ = std::thread([this] {
@@ -138,6 +206,10 @@ Status Daemon::start_components(const Clock& clock) {
     return {};
 }
 
+std::uint16_t Daemon::port() const noexcept {
+    return server_ ? server_->port() : 0;
+}
+
 std::uint16_t Daemon::metrics_port() const noexcept {
     return http_ ? http_->port() : 0;
 }
@@ -146,13 +218,7 @@ void Daemon::run_until_signal() {
     if (stopped_.load()) {
         return;
     }
-    std::promise<int> signalled;
-    std::future<int> got = signalled.get_future();
-    asio::signal_set signals(admin_io_, SIGINT, SIGTERM);
-    signals.async_wait([&signalled](const asio::error_code& ec, int signal) {
-        signalled.set_value(ec ? 0 : signal);
-    });
-    const int signal = got.get();
+    const int signal = signal_future_.get();
     obs::log_info("shutdown_requested", {{"signal", signal}});
     stop();
 }
@@ -161,8 +227,17 @@ void Daemon::stop() {
     if (stopped_.exchange(true)) {
         return;
     }
+    asio::post(admin_io_, [this] {
+        asio::error_code ignored;
+        signals_.cancel(ignored);
+    });
     if (http_) {
         http_->stop();
+    }
+    // Sessions drain first (in-flight requests complete or fail, clients get
+    // Goodbye), then the broker closes partitions.
+    if (server_) {
+        server_->stop();
     }
     if (broker_) {
         broker_->shutdown();

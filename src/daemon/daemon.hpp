@@ -8,11 +8,13 @@
 // down (closing partitions, syncing os-buffered data), then join threads.
 
 #include <atomic>
+#include <future>
 #include <memory>
 #include <optional>
 #include <thread>
 
 #include <asio/io_context.hpp>
+#include <asio/signal_set.hpp>
 
 #include <rivet/error.hpp>
 
@@ -22,11 +24,17 @@
 #include "config/settings.hpp"
 #include "observability/http_endpoint.hpp"
 #include "observability/metrics.hpp"
+#include "server/server.hpp"
 
 namespace rivet::daemon {
 
 [[nodiscard]] broker::BrokerConfig broker_config_from(const config::DaemonSettings& settings);
 [[nodiscard]] catalog::TopicConfig topic_defaults_from(const config::DaemonSettings& settings);
+[[nodiscard]] server::ServerConfig server_config_from(const config::DaemonSettings& settings);
+
+// Plaintext on a non-loopback address must be an explicit decision
+// (server.allow_insecure_remote); invalid_argument otherwise.
+[[nodiscard]] Status check_transport_policy(const config::DaemonSettings& settings);
 
 class Daemon {
     struct Passkey {
@@ -54,6 +62,8 @@ class Daemon {
     [[nodiscard]] broker::Broker& broker() noexcept { return *broker_; }
     [[nodiscard]] obs::MetricsRegistry& metrics() noexcept { return metrics_; }
     [[nodiscard]] std::uint16_t metrics_port() const noexcept;
+    // The port client connections are accepted on.
+    [[nodiscard]] std::uint16_t port() const noexcept;
     [[nodiscard]] const catalog::TopicConfig& topic_defaults() const noexcept {
         return topic_defaults_;
     }
@@ -65,9 +75,16 @@ class Daemon {
     catalog::TopicConfig topic_defaults_;
     obs::MetricsRegistry metrics_;
     asio::io_context admin_io_;
+    // Installed when the daemon is constructed, before anything starts, so a
+    // SIGINT/SIGTERM during startup is recorded instead of killing the
+    // process with the default action.
+    asio::signal_set signals_;
+    std::promise<int> signal_received_;
+    std::future<int> signal_future_;
     std::optional<asio::executor_work_guard<asio::io_context::executor_type>> admin_work_;
     std::thread admin_thread_;
     std::unique_ptr<broker::Broker> broker_;
+    std::unique_ptr<server::Server> server_;
     std::unique_ptr<obs::HttpEndpoint> http_;
     std::atomic<bool> stopped_{false};
 };
