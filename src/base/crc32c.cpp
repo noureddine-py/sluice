@@ -1,6 +1,11 @@
 #include "base/crc32c.hpp"
 
 #include <array>
+#include <cstring>
+
+#if defined(__x86_64__)
+#include <nmmintrin.h>
+#endif
 
 namespace rivet {
 namespace {
@@ -31,9 +36,43 @@ constexpr Tables make_tables() {
 
 constexpr Tables kTables = make_tables();
 
+#if defined(__x86_64__)
+// One dependency chain of 8-byte CRC32 instructions: about six times the
+// table-driven rate on current x86 cores, with no tables. The 8-byte load is a
+// byte copy into an integer; x86 is little-endian, so the instruction
+// consumes the bytes in memory order as CRC-32C requires.
+__attribute__((target("sse4.2"))) std::uint32_t crc32c_hardware(std::uint32_t crc,
+                                                                ByteSpan data) noexcept {
+    std::uint64_t c = ~crc;
+    const std::byte* p = data.data();
+    std::size_t n = data.size();
+    while (n >= 8) {
+        std::uint64_t word = 0;
+        std::memcpy(&word, p, sizeof(word));
+        c = _mm_crc32_u64(c, word);
+        p += 8;
+        n -= 8;
+    }
+    auto c32 = static_cast<std::uint32_t>(c);
+    while (n > 0) {
+        c32 = _mm_crc32_u8(c32, std::to_integer<unsigned char>(*p));
+        ++p;
+        --n;
+    }
+    return ~c32;
+}
+
+bool detect_hardware() noexcept {
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("sse4.2") != 0;
+}
+#endif
+
 }  // namespace
 
-std::uint32_t crc32c_extend(std::uint32_t crc, ByteSpan data) noexcept {
+namespace detail {
+
+std::uint32_t crc32c_extend_portable(std::uint32_t crc, ByteSpan data) noexcept {
     std::uint32_t c = ~crc;
     const std::byte* p = data.data();
     std::size_t n = data.size();
@@ -53,6 +92,26 @@ std::uint32_t crc32c_extend(std::uint32_t crc, ByteSpan data) noexcept {
         --n;
     }
     return ~c;
+}
+
+bool crc32c_hardware_accelerated() noexcept {
+#if defined(__x86_64__)
+    static const bool available = detect_hardware();
+    return available;
+#else
+    return false;
+#endif
+}
+
+}  // namespace detail
+
+std::uint32_t crc32c_extend(std::uint32_t crc, ByteSpan data) noexcept {
+#if defined(__x86_64__)
+    if (detail::crc32c_hardware_accelerated()) {
+        return crc32c_hardware(crc, data);
+    }
+#endif
+    return detail::crc32c_extend_portable(crc, data);
 }
 
 std::uint32_t crc32c(ByteSpan data) noexcept {
