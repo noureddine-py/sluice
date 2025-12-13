@@ -118,6 +118,20 @@ TEST(MetadataCodec, ApplyBuildsStateAndRejectsInconsistentEntries) {
     EXPECT_EQ(s.next_topic_id, 6U) << "ids are never reused";
 }
 
+// Found by the metadata_entry fuzz target (regression input in
+// fuzz/regressions/metadata_entry/): an id of UINT64_MAX made next_topic_id
+// wrap to zero, producing a state whose snapshot did not round-trip.
+TEST(MetadataCodec, TopicIdsMustBeFreshAndCannotWrapNextId) {
+    CatalogState s;
+    EXPECT_EQ(apply_entry(s, TopicCreated{sample_topic(UINT64_MAX, "x")}).code(),
+              ErrorCode::corrupt_data);
+    EXPECT_EQ(s.next_topic_id, 1U);
+    ASSERT_TRUE(apply_entry(s, TopicCreated{sample_topic(5, "a")}).ok());
+    EXPECT_EQ(apply_entry(s, TopicCreated{sample_topic(3, "b")}).code(), ErrorCode::corrupt_data)
+        << "ids below next_topic_id were never handed out";
+    EXPECT_TRUE(apply_entry(s, TopicCreated{sample_topic(6, "b")}).ok());
+}
+
 TEST(Snapshot, RoundTripsFullState) {
     Snapshot snap;
     snap.applied_offset = 1234;

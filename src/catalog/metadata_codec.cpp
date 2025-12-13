@@ -257,6 +257,14 @@ Status check_entry(const CatalogState& state, const MetadataEntry& entry) {
                                                     e.incarnation, state.incarnation));
                 }
             } else if constexpr (std::is_same_v<T, TopicCreated>) {
+                // Ids are assigned from next_topic_id and never reused, so a
+                // smaller id cannot be ours; the largest u64 would make
+                // next_topic_id wrap to zero.
+                if (e.topic.id < state.next_topic_id
+                    || e.topic.id == std::numeric_limits<std::uint64_t>::max()) {
+                    return inconsistent(std::format("topic id {} is not a fresh id (next is {})",
+                                                    e.topic.id, state.next_topic_id));
+                }
                 if (state.topics.contains(e.topic.id)) {
                     return inconsistent(std::format("topic id {} already exists", e.topic.id));
                 }
