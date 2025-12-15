@@ -20,7 +20,7 @@ server wrote.
 | 4 | 4 | `batch_length` | Total bytes including this header; `64 <= batch_length <= limit` |
 | 8 | 4 | `crc` | CRC-32C of bytes `[12, batch_length)` |
 | 12 | 2 | `format_version` | `1` |
-| 14 | 2 | `attributes` | bits 0–2 compression (`0` = none); bit 3 producer fields present; other bits zero |
+| 14 | 2 | `attributes` | bits 0–2 compression (`0` = none, `1` = zstd); bit 3 producer fields present; other bits zero |
 | 16 | 8 | `base_offset` | Offset of the first record. Assigned by the server; producers send `0` |
 | 24 | 4 | `record_count` | `>= 1` |
 | 28 | 4 | reserved | zero |
@@ -40,6 +40,24 @@ exactly.
 When the server appends a batch it overwrites `base_offset` and recomputes
 `crc`; before doing so it verifies the producer's checksum, so corruption in
 transit is rejected rather than re-sealed.
+
+### Compressed batches
+
+With compression `1` (zstd) the bytes from offset 64 to the end of the batch
+are not records but:
+
+| Size | Field | Rules |
+| ---: | --- | --- |
+| 4 | `uncompressed_length` | Byte length of the records once decompressed; at most the uncompressed limit below |
+| n | zstd frame | Exactly one frame, which must declare its content size, equal to `uncompressed_length`, and fill the rest of the batch |
+
+The checksum covers the compressed bytes, so storage and transfer never need
+to decompress. A reader decompresses into a buffer of exactly
+`uncompressed_length` bytes and rejects the batch (`corrupt_data` from disk,
+the producer's error on publish) if the frame declares another size,
+produces another size, or leaves bytes unused. The decompressed bytes are the
+`record_count` records, laid out exactly as in an uncompressed batch. A
+producer whose batch does not shrink sends it uncompressed.
 
 ### Record
 
@@ -63,6 +81,7 @@ them up to the cap):
 | Limit | Default | Hard cap |
 | --- | ---: | ---: |
 | Encoded batch size | 4 MiB | 64 MiB |
+| Decompressed records of one batch | 16 MiB | 64 MiB |
 | Records per batch | 10 000 | 1 000 000 |
 | Value size | 1 MiB | 16 MiB |
 | Key size | 4 KiB | 64 KiB − 1 |
