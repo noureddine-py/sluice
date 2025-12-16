@@ -37,7 +37,7 @@ inline constexpr std::uint16_t kAttrHasProducer = 0x0008;
 inline constexpr std::uint16_t kKnownBatchAttributes = kAttrCompressionMask | kAttrHasProducer;
 inline constexpr std::uint8_t kRecordAttrHasKey = 0x01;
 
-enum class Compression : std::uint8_t { none = 0 };
+enum class Compression : std::uint8_t { none = 0, zstd = 1 };
 
 // Producer identity carried by batches from deduplicating producers.
 struct ProducerInfo {
@@ -57,6 +57,8 @@ struct BatchLimits {
     std::uint32_t max_header_name_bytes = 256;
     std::uint32_t max_header_value_bytes = 4096;
     std::uint32_t max_metadata_bytes = 16U << 10U;
+    // Size of a compressed batch's records once decompressed.
+    std::uint32_t max_uncompressed_bytes = 16U << 20U;
 
     // Hard caps from the storage format; configuration cannot exceed them.
     static constexpr std::uint32_t kMaxBatchBytesCap = 64U << 20U;
@@ -65,6 +67,7 @@ struct BatchLimits {
     static constexpr std::uint32_t kMaxShortFieldCap = 0xFFFF;
     static constexpr std::uint32_t kMaxHeadersCap = 1024;
     static constexpr std::uint32_t kMaxMetadataBytesCap = 1U << 20U;
+    static constexpr std::uint32_t kMaxUncompressedBytesCap = 64U << 20U;
 
     // Fails with invalid_argument naming the first limit above its cap or zero.
     [[nodiscard]] Status validate() const;
@@ -149,6 +152,15 @@ template <typename Header>
 [[nodiscard]] Result<BatchHeader> validate_batch(ByteSpan batch, const BatchLimits& limits,
                                                  ErrorCode error_code);
 
+// Decompresses the records of a compressed batch whose checksum has been
+// verified (storage-format.md, "Compressed batches"). The declared
+// uncompressed length is checked against `max_uncompressed_bytes` before
+// anything is allocated, and the frame must declare and produce exactly that
+// many bytes and fill the batch.
+[[nodiscard]] Result<Bytes> decompress_records(ByteSpan batch, const BatchHeader& header,
+                                               std::uint32_t max_uncompressed_bytes,
+                                               ErrorCode error_code);
+
 // Rewrites base_offset in an encoded batch and recomputes its checksum. The
 // batch must have been validated.
 void assign_base_offset(MutableByteSpan batch, std::uint64_t base_offset) noexcept;
@@ -167,23 +179,38 @@ struct RecordView {
     ByteSpan value;
 };
 
-// Iterates the records of a batch. The batch must outlive the iterator and the
-// views it returns. Decoding is bounds-checked even for validated batches, so
+// Iterates the records of a batch, decompressing it first if needed.
+// Lifetime: the views returned alias the batch (uncompressed batches) or the
+// iterator's own buffer (compressed ones), so both the batch and the iterator
+// must outlive them. Decoding is bounds-checked even for validated batches, so
 // a corrupt batch yields an error rather than undefined behaviour.
 class RecordIterator {
   public:
-    RecordIterator(ByteSpan batch, const BatchHeader& header,
-                   ErrorCode error_code = ErrorCode::corrupt_data) noexcept;
+    RecordIterator(
+        ByteSpan batch, const BatchHeader& header, ErrorCode error_code = ErrorCode::corrupt_data,
+        std::uint32_t max_uncompressed_bytes = BatchLimits::kMaxUncompressedBytesCap) noexcept;
+    RecordIterator(const RecordIterator&) = delete;
+    RecordIterator& operator=(const RecordIterator&) = delete;
+    RecordIterator(RecordIterator&&) noexcept = default;
+    RecordIterator& operator=(RecordIterator&&) noexcept = default;
+    ~RecordIterator() = default;
 
     // The next record, std::nullopt after the last one, or an error.
     [[nodiscard]] Result<std::optional<RecordView>> next();
 
   private:
+    [[nodiscard]] Status prepare();
+
     ByteSpan batch_;
+    BatchHeader header_;
     std::uint64_t next_offset_;
     std::uint32_t remaining_;
-    std::size_t position_ = kBatchHeaderSize;
+    std::uint32_t max_uncompressed_bytes_;
     ErrorCode error_code_;
+    bool prepared_ = false;
+    Bytes decompressed_;
+    ByteSpan records_;
+    std::size_t position_ = 0;
 };
 
 }  // namespace rivet::record

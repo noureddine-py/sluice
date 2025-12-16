@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "record/batch_builder.hpp"
 #include "support/batches.hpp"
 #include "support/temp_dir.hpp"
 
@@ -387,6 +388,33 @@ TEST_F(SegmentTest, UnsupportedSegmentVersionIsRefused) {
     overwrite(4, v);
     SegmentRecovery rec;
     EXPECT_EQ(reopen_active(rec).code(), ErrorCode::unsupported_format);
+}
+
+TEST_F(SegmentTest, CompressedBatchesAreStoredServedAndRecoveredUnchanged) {
+    std::vector<std::string> values;
+    for (int i = 0; i < 100; ++i) {
+        values.push_back("compressible payload " + std::string(64, 'z') + std::to_string(i));
+    }
+    record::BatchBuilder b(record::BatchLimits{}, record::Compression::zstd);
+    for (const auto& v : values) {
+        ASSERT_TRUE(b.add({.value = as_bytes(v), .timestamp_ms = 5}).ok());
+    }
+    const Bytes batch = b.finish(0);
+    ASSERT_EQ(test::header_of(batch).compression(), record::Compression::zstd);
+    {
+        auto seg = create();
+        ASSERT_TRUE(seg->append(batch, test::header_of(batch)).ok());
+        ASSERT_TRUE(seg->sync().ok());
+        const auto r = seg->read(50, 1, seg->size_bytes());
+        ASSERT_TRUE(r.ok());
+        EXPECT_EQ(r->data, batch) << "stored and served as compressed bytes";
+    }
+    SegmentRecovery rec;
+    auto seg = reopen_active(rec);
+    ASSERT_TRUE(seg.ok()) << seg.error().to_string();
+    EXPECT_EQ(rec.truncated_bytes, 0U);
+    EXPECT_EQ((*seg)->next_offset(), 100U);
+    EXPECT_EQ(values_in((*seg)->read(0, 1U << 20U, (*seg)->size_bytes())->data), values);
 }
 
 TEST_F(SegmentTest, RemovedSegmentStaysReadableThroughPinnedHandle) {

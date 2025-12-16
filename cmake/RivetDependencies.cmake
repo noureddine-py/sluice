@@ -3,6 +3,7 @@
 #
 # Offline builds: point FETCHCONTENT_SOURCE_DIR_<NAME> at an unpacked copy, e.g.
 #   -DFETCHCONTENT_SOURCE_DIR_ASIO=/path/to/asio-asio-1-38-2
+#   -DFETCHCONTENT_SOURCE_DIR_ZSTD=/path/to/zstd-1.5.7
 
 include(FetchContent)
 
@@ -26,6 +27,27 @@ target_link_libraries(rivet_dep_asio INTERFACE Threads::Threads)
 # first-party code keeps the warning.
 target_compile_options(rivet_dep_asio INTERFACE
   $<$<CXX_COMPILER_ID:GNU>:-Wno-null-dereference>)
+
+# zstd. Batch compression (docs/contracts/storage-format.md, "Compressed
+# batches"). Built as a static library with only the parts Rivet uses; its
+# own compile flags apply, so first-party warning settings do not.
+FetchContent_Declare(zstd
+  URL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+  URL_HASH SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+  SOURCE_SUBDIR build/cmake
+  DOWNLOAD_EXTRACT_TIMESTAMP ON)
+set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
+set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(zstd)
+
+add_library(rivet_dep_zstd INTERFACE)
+target_include_directories(rivet_dep_zstd SYSTEM INTERFACE "${zstd_SOURCE_DIR}/lib")
+target_link_libraries(rivet_dep_zstd INTERFACE libzstd_static)
 
 # GoogleTest. Development-only; built only with the test suite.
 if(RIVET_BUILD_TESTS)

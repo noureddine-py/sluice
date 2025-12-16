@@ -32,7 +32,11 @@ struct RecordInput {
 class BatchBuilder {
   public:
     // `limits` must satisfy BatchLimits::validate().
-    explicit BatchBuilder(const BatchLimits& limits);
+    // With Compression::zstd, finish() compresses the records and keeps the
+    // compressed form only if it is smaller (storage-format.md, "Compressed
+    // batches"). Limits apply to the uncompressed size, which bounds both.
+    explicit BatchBuilder(const BatchLimits& limits, Compression compression = Compression::none,
+                          int compression_level = 3);
 
     // Appends one record. On failure the builder is unchanged:
     // record_too_large if the record alone violates a limit, resource_exhausted
@@ -51,7 +55,14 @@ class BatchBuilder {
   private:
     void reset();
 
+    [[nodiscard]] Bytes compress_records(std::uint64_t base_offset,
+                                         const std::optional<ProducerInfo>& producer) const;
+    void write_header(Bytes& out, std::uint32_t batch_length, std::uint16_t attributes,
+                      std::uint64_t base_offset, const std::optional<ProducerInfo>& producer) const;
+
     BatchLimits limits_;
+    Compression compression_;
+    int compression_level_;
     Bytes buffer_;
     std::uint32_t record_count_ = 0;
     std::int64_t first_timestamp_ms_ = 0;

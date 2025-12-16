@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <zstd.h>
 
 #include "base/checked.hpp"
 #include "base/crc32c.hpp"
@@ -81,6 +82,8 @@ Status BatchLimits::validate() const {
     RIVET_TRY(check_limit(max_header_name_bytes, kMaxShortFieldCap, "max_header_name_bytes"));
     RIVET_TRY(check_limit(max_header_value_bytes, kMaxShortFieldCap, "max_header_value_bytes"));
     RIVET_TRY(check_limit(max_metadata_bytes, kMaxMetadataBytesCap, "max_metadata_bytes"));
+    RIVET_TRY(
+        check_limit(max_uncompressed_bytes, kMaxUncompressedBytesCap, "max_uncompressed_bytes"));
     return {};
 }
 
@@ -131,7 +134,7 @@ Result<BatchHeader> decode_batch_header(ByteSpan data, std::uint32_t max_batch_b
     if ((h.attributes & ~kKnownBatchAttributes) != 0) {
         return make_error(error_code, "unknown batch attributes {:#06x}", h.attributes);
     }
-    if (h.compression() != Compression::none) {
+    if (h.compression() != Compression::none && h.compression() != Compression::zstd) {
         return make_error(ErrorCode::unsupported, "batch compression codec {} is not supported",
                           static_cast<unsigned>(h.compression()));
     }
@@ -189,7 +192,7 @@ Result<BatchHeader> validate_batch(ByteSpan batch, const BatchLimits& limits,
                           header.record_count, limits.max_records);
     }
 
-    RecordIterator it(batch, header, error_code);
+    RecordIterator it(batch, header, error_code, limits.max_uncompressed_bytes);
     std::int64_t max_ts = std::numeric_limits<std::int64_t>::min();
     std::uint32_t seen = 0;
     for (;;) {
@@ -224,22 +227,82 @@ void assign_base_offset(MutableByteSpan batch, std::uint64_t base_offset) noexce
     store_u32le(batch.data() + kCrcFieldOffset, crc);
 }
 
-RecordIterator::RecordIterator(ByteSpan batch, const BatchHeader& header,
-                               ErrorCode error_code) noexcept
+Result<Bytes> decompress_records(ByteSpan batch, const BatchHeader& header,
+                                 std::uint32_t max_uncompressed_bytes, ErrorCode error_code) {
+    if (batch.size() < header.batch_length) {
+        return make_error(error_code, "batch truncated: {} of {} bytes", batch.size(),
+                          header.batch_length);
+    }
+    ByteReader r(batch.subspan(kBatchHeaderSize, header.batch_length - kBatchHeaderSize),
+                 error_code);
+    RIVET_ASSIGN_OR_RETURN(const std::uint32_t uncompressed, r.u32());
+    if (uncompressed > max_uncompressed_bytes) {
+        const ErrorCode code =
+            error_code == ErrorCode::corrupt_data ? error_code : ErrorCode::record_too_large;
+        return make_error(code, "batch decompresses to {} bytes, limit {}", uncompressed,
+                          max_uncompressed_bytes);
+    }
+    const ByteSpan frame = r.rest();
+    const unsigned long long declared = ZSTD_getFrameContentSize(frame.data(), frame.size());
+    if (declared == ZSTD_CONTENTSIZE_UNKNOWN || declared == ZSTD_CONTENTSIZE_ERROR
+        || declared != uncompressed) {
+        return make_error(error_code,
+                          "compressed batch at offset {} does not hold one zstd frame of {} bytes",
+                          header.base_offset, uncompressed);
+    }
+    const std::size_t frame_size = ZSTD_findFrameCompressedSize(frame.data(), frame.size());
+    if (ZSTD_isError(frame_size) != 0U || frame_size != frame.size()) {
+        return make_error(error_code, "compressed batch at offset {} has bytes after its frame",
+                          header.base_offset);
+    }
+    Bytes out(uncompressed);
+    const std::size_t produced =
+        ZSTD_decompress(out.data(), out.size(), frame.data(), frame.size());
+    if (ZSTD_isError(produced) != 0U || produced != uncompressed) {
+        return make_error(
+            error_code, "compressed batch at offset {} failed to decompress: {}",
+            header.base_offset,
+            ZSTD_isError(produced) != 0U ? ZSTD_getErrorName(produced) : "size mismatch");
+    }
+    return out;
+}
+
+RecordIterator::RecordIterator(ByteSpan batch, const BatchHeader& header, ErrorCode error_code,
+                               std::uint32_t max_uncompressed_bytes) noexcept
     : batch_(batch.first(std::min<std::size_t>(batch.size(), header.batch_length))),
+      header_(header),
       next_offset_(header.base_offset),
       remaining_(header.record_count),
+      max_uncompressed_bytes_(max_uncompressed_bytes),
       error_code_(error_code) {}
 
+Status RecordIterator::prepare() {
+    if (header_.compression() == Compression::zstd) {
+        RIVET_ASSIGN_OR_RETURN(
+            decompressed_,
+            decompress_records(batch_, header_, max_uncompressed_bytes_, error_code_));
+        records_ = decompressed_;
+    } else if (batch_.size() >= kBatchHeaderSize) {
+        records_ = batch_.subspan(kBatchHeaderSize);
+    } else {
+        return make_error(error_code_, "batch truncated: {} bytes", batch_.size());
+    }
+    prepared_ = true;
+    return {};
+}
+
 Result<std::optional<RecordView>> RecordIterator::next() {
+    if (!prepared_) {
+        RIVET_TRY(prepare());
+    }
     if (remaining_ == 0) {
-        if (position_ != batch_.size()) {
+        if (position_ != records_.size()) {
             return make_error(error_code_, "{} bytes after the last record in batch",
-                              batch_.size() - position_);
+                              records_.size() - position_);
         }
         return std::optional<RecordView>();
     }
-    ByteReader r(batch_, error_code_);
+    ByteReader r(records_, error_code_);
     RIVET_TRY(r.skip(position_));
     RIVET_ASSIGN_OR_RETURN(RecordView rec, parse_record(r, next_offset_, error_code_));
     position_ = r.position();

@@ -9,6 +9,7 @@ against the upstream release before use.
 | --- | --- | --- | --- | --- | --- |
 | Asio (standalone) | 1.38.2 | Sockets, timers, strands, thread pool, C++20 coroutines | Boost Software License 1.0 | FetchContent, `https://github.com/chriskohlhoff/asio/archive/refs/tags/asio-1-38-2.tar.gz`, SHA-256 `9f2648fa…f1db` | Server and SDK runtime (private; never in public headers) |
 | OpenSSL | 3.0.x (system) | TLS for client and server; SHA-256 and constant-time compare for credentials; CSPRNG for token generation | Apache-2.0 | `find_package(OpenSSL)` from the distribution (`libssl-dev`) | Server and SDK runtime |
+| zstd | 1.5.7 | Batch compression (producers compress, readers decompress; the server validates by decompressing once) | BSD-3-Clause (dual-licensed BSD/GPLv2; used under BSD) | FetchContent, `https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz`, SHA-256 `eb33e51f…6fa3` (matches upstream's published `.sha256`) | Server and SDK runtime (static, private) |
 | GoogleTest / GoogleMock | 1.17.0 | Unit, integration and concurrency tests | BSD-3-Clause | FetchContent, `https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz`, SHA-256 `65fab701…b27c` | Tests only |
 
 Development tools (not linked): clang-format and clang-tidy 18.1.8, gcovr 8.8,
@@ -28,6 +29,9 @@ cloc 2.12, CMake ≥ 3.25, Ninja. CI installs them at the exact versions in
   Rivet never implements cryptographic primitives itself.
 * **GoogleTest** is the de facto C++ test framework; GoogleMock is used only at
   genuine seams.
+* **zstd** gives a good ratio at high speed for event payloads; a compression
+  codec is exactly the kind of component Rivet must not reimplement. Only the
+  static library is built (no programs, legacy formats or threading).
 
 CRC-32C is implemented locally (`src/base/crc32c.cpp`, about 60 lines with
 RFC 3720 test vectors) because the algorithm is small, fully specified, and a

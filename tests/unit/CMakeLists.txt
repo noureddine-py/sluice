@@ -18,6 +18,7 @@ rivet_add_gtest(rivet_record_test
   LABEL unit
   SOURCES
     record/batch_format_test.cpp
+    record/compression_test.cpp
   LIBS rivet_record)
 
 rivet_add_gtest(rivet_storage_test

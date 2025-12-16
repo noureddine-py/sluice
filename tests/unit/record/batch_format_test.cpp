@@ -175,7 +175,7 @@ INSTANTIATE_TEST_SUITE_P(
                    "exceeds limit"},
         HeaderCase{"version", 12, 2, 2, ErrorCode::unsupported_format, "version 2"},
         HeaderCase{"unknown_attr", 14, 2, 0x0100, kWire, "unknown batch attributes"},
-        HeaderCase{"compression", 14, 2, 0x0001, ErrorCode::unsupported, "compression"},
+        HeaderCase{"compression", 14, 2, 0x0002, ErrorCode::unsupported, "compression"},
         HeaderCase{"zero_records", 24, 4, 0, kWire, "no records"},
         HeaderCase{"reserved1", 28, 4, 1, kWire, "reserved"},
         HeaderCase{"reserved2", 58, 2, 1, kWire, "reserved"},
