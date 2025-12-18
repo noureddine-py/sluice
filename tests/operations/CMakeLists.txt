@@ -1,0 +1,10 @@
+# rivet-admin and the operations library against data directories written
+# by the real Broker (docs/operations/rivet-admin.md).
+rivet_add_gtest(rivet_operations_test
+  LABEL operations
+  TIMEOUT 300
+  SOURCES
+    fixture.cpp
+    json_writer_test.cpp
+    verify_test.cpp
+  LIBS rivet_operations rivet_broker rivet_test_support)

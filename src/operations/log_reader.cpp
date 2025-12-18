@@ -1,0 +1,421 @@
+#include "operations/log_reader.hpp"
+
+#include <algorithm>
+#include <format>
+#include <map>
+
+#include "base/crc32c.hpp"
+#include "base/try.hpp"
+#include "storage/offset_index.hpp"
+#include "storage/segment.hpp"
+
+namespace rivet::operations {
+namespace {
+
+namespace fs = std::filesystem;
+using record::BatchHeader;
+using record::kBatchHeaderSize;
+using storage::kSegmentHeaderSize;
+
+constexpr std::size_t kSearchWindow = 1U << 20U;
+
+std::string rel(const fs::path& p) {
+    return p.generic_string();
+}
+
+// Reads up to `length` bytes at `position` into `buf` (resized to what was read).
+Status read_into(const io::File& file, std::uint64_t position, std::size_t length, Bytes& buf) {
+    buf.resize(length);
+    RIVET_ASSIGN_OR_RETURN(const std::size_t n, file.read_at(position, buf));
+    buf.resize(n);
+    return {};
+}
+
+// Checks the 32-byte segment header (storage-format.md, "Segment file").
+void check_header(ByteSpan h, std::uint64_t base_offset, SegmentScan& scan) {
+    const std::uint32_t magic = load_u32le(h.data());
+    const std::uint16_t version = load_u16le(h.data() + 4);
+    const std::uint16_t flags = load_u16le(h.data() + 6);
+    const std::uint64_t base = load_u64le(h.data() + 8);
+    const auto created = static_cast<std::int64_t>(load_u64le(h.data() + 16));
+    const std::uint32_t reserved = load_u32le(h.data() + 24);
+    const std::uint32_t crc = load_u32le(h.data() + 28);
+    if (magic != storage::kSegmentMagic) {
+        scan.header_problem = std::format("bad segment magic {:#010x}", magic);
+    } else if (version != storage::kSegmentFormatVersion) {
+        scan.unsupported_version = true;
+        scan.header_problem = std::format("unsupported segment format version {}", version);
+    } else if (crc32c(h.first(28)) != crc) {
+        scan.header_problem = "segment header checksum mismatch";
+    } else if (flags != 0 || reserved != 0) {
+        scan.header_problem = "segment header reserved fields are not zero";
+    } else if (base != base_offset) {
+        scan.header_problem =
+            std::format("header base offset {} does not match the file name", base);
+    } else {
+        scan.header_valid = true;
+        scan.created_ms = created;
+    }
+}
+
+// The first position after `from` where a checksum-valid batch starts, if any.
+Result<std::optional<std::uint64_t>> find_valid_batch_after(const io::File& file,
+                                                            std::uint64_t size,
+                                                            std::uint64_t from) {
+    constexpr auto kFirstMagicByte = static_cast<std::byte>(record::kBatchMagic & 0xFFU);
+    Bytes window;
+    Bytes candidate;
+    for (std::uint64_t pos = from + 1; pos + kBatchHeaderSize <= size;) {
+        RIVET_TRY(read_into(
+            file, pos, static_cast<std::size_t>(std::min<std::uint64_t>(kSearchWindow, size - pos)),
+            window));
+        if (window.empty()) {
+            break;
+        }
+        for (std::size_t i = 0; i < window.size(); ++i) {
+            if (window[i] != kFirstMagicByte) {
+                continue;
+            }
+            const std::uint64_t at = pos + i;
+            if (at + kBatchHeaderSize > size) {
+                return std::optional<std::uint64_t>();
+            }
+            RIVET_TRY(read_into(file, at, kBatchHeaderSize, candidate));
+            const auto header = record::decode_batch_header(
+                candidate, record::BatchLimits::kMaxBatchBytesCap, ErrorCode::corrupt_data);
+            if (!header.ok() || header->batch_length > size - at) {
+                continue;
+            }
+            RIVET_TRY(read_into(file, at, header->batch_length, candidate));
+            if (candidate.size() == header->batch_length
+                && record::verify_batch_checksum(candidate, *header, ErrorCode::corrupt_data)
+                       .ok()) {
+                return std::optional<std::uint64_t>(at);
+            }
+        }
+        pos += window.size();
+    }
+    return std::optional<std::uint64_t>();
+}
+
+// Compares a decoded index with the batch boundaries the scan found.
+std::optional<std::string> index_disagreement(const storage::OffsetIndex& index,
+                                              const SegmentScan& scan) {
+    std::map<std::uint64_t, const SegmentScan::BatchStart*> starts;
+    for (const auto& s : scan.batch_starts) {
+        starts.emplace(s.base_offset, &s);
+    }
+    const auto& entries = index.entries();
+    if (entries.empty() || entries.front().relative_offset != 0
+        || entries.front().position != kSegmentHeaderSize) {
+        return "the first batch is not indexed";
+    }
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        const auto it = starts.find(scan.base_offset + e.relative_offset);
+        if (it == starts.end() || it->second->position != e.position) {
+            return std::format("entry {} points at offset {} position {}, where no batch starts", i,
+                               scan.base_offset + e.relative_offset, e.position);
+        }
+        if (it->second->running_max_timestamp_ms != e.max_timestamp_ms) {
+            return std::format("entry {} records max timestamp {}, the log says {}", i,
+                               e.max_timestamp_ms, it->second->running_max_timestamp_ms);
+        }
+    }
+    return std::nullopt;
+}
+
+IndexState check_index(io::FileSystem& fs, const fs::path& root, const fs::path& rel_dir,
+                       const SegmentScan& scan, std::vector<Finding>& findings) {
+    const fs::path idx_rel = rel_dir / storage::index_file_name(scan.base_offset);
+    const auto present = fs.exists(root / idx_rel);
+    if (!present.ok() || !*present) {
+        findings.push_back({Severity::warning, rel(idx_rel),
+                            "index missing; startup rebuilds it with a full scan"});
+        return IndexState::missing;
+    }
+    const std::uint64_t max_bytes =
+        storage::kIndexHeaderSize
+        + storage::kIndexEntrySize * (scan.file_size / kBatchHeaderSize + 1);
+    const auto bytes = io::read_file(fs, root / idx_rel, max_bytes);
+    if (!bytes.ok()) {
+        findings.push_back(
+            {Severity::warning, rel(idx_rel),
+             "index unreadable (" + bytes.error().to_string() + "); startup rebuilds it"});
+        return IndexState::rejected;
+    }
+    const auto index = storage::OffsetIndex::decode(*bytes, scan.base_offset,
+                                                    static_cast<std::uint32_t>(scan.file_size),
+                                                    storage::kDefaultIndexIntervalBytes);
+    if (!index.ok()) {
+        findings.push_back(
+            {Severity::warning, rel(idx_rel),
+             "index rejected (" + index.error().message() + "); startup rebuilds it"});
+        return IndexState::rejected;
+    }
+    if (const auto problem = index_disagreement(*index, scan)) {
+        // Startup accepts an index whose checksums and last entry are right,
+        // so a wrong earlier entry would misdirect reads and fail the partition.
+        findings.push_back({Severity::error, rel(idx_rel),
+                            "index passes its checksums but disagrees with the log: " + *problem
+                                + "; delete it so startup rebuilds it"});
+        return IndexState::disagrees;
+    }
+    return IndexState::valid;
+}
+
+}  // namespace
+
+std::optional<std::uint64_t> parse_index_file_name(std::string_view name) {
+    if (!name.ends_with(".idx")) {
+        return std::nullopt;
+    }
+    std::string as_log(name.substr(0, name.size() - 4));
+    as_log += ".log";
+    return storage::parse_segment_file_name(as_log);
+}
+
+std::string_view to_string(Severity severity) noexcept {
+    return severity == Severity::error ? "error" : "warning";
+}
+
+record::BatchLimits format_limits() noexcept {
+    using L = record::BatchLimits;
+    record::BatchLimits l;
+    l.max_batch_bytes = L::kMaxBatchBytesCap;
+    l.max_records = L::kMaxRecordsCap;
+    l.max_value_bytes = L::kMaxValueBytesCap;
+    l.max_key_bytes = L::kMaxShortFieldCap;
+    l.max_headers = L::kMaxHeadersCap;
+    l.max_header_name_bytes = L::kMaxShortFieldCap;
+    l.max_header_value_bytes = L::kMaxShortFieldCap;
+    l.max_metadata_bytes = L::kMaxMetadataBytesCap;
+    return l;
+}
+
+Result<SegmentScan> scan_segment(io::FileSystem& fs, const fs::path& path,
+                                 std::uint64_t base_offset, const BatchVisitor* visitor) {
+    SegmentScan scan;
+    scan.name = path.filename().string();
+    scan.base_offset = base_offset;
+    scan.next_offset = base_offset;
+    RIVET_ASSIGN_OR_RETURN(const auto file, fs.open(path, io::OpenMode::read_only));
+    RIVET_ASSIGN_OR_RETURN(scan.file_size, file->size());
+
+    Bytes buf;
+    if (scan.file_size < kSegmentHeaderSize) {
+        scan.header_problem = std::format("file is {} bytes, shorter than the {}-byte header",
+                                          scan.file_size, kSegmentHeaderSize);
+    } else {
+        RIVET_TRY(read_into(*file, 0, kSegmentHeaderSize, buf));
+        check_header(buf, base_offset, scan);
+    }
+    if (!scan.header_valid) {
+        if (!scan.unsupported_version) {
+            RIVET_ASSIGN_OR_RETURN(scan.valid_batch_after,
+                                   find_valid_batch_after(*file, scan.file_size, 0));
+        }
+        return scan;
+    }
+
+    const record::BatchLimits limits = format_limits();
+    std::uint64_t pos = kSegmentHeaderSize;
+    std::optional<std::int64_t> running_max;
+    const auto stop = [&](std::string why) {
+        scan.damage = std::move(why);
+        scan.damage_position = pos;
+    };
+    while (pos < scan.file_size) {
+        RIVET_TRY(read_into(*file, pos, kBatchHeaderSize, buf));
+        if (buf.size() < kBatchHeaderSize) {
+            stop(std::format("incomplete batch header ({} bytes)", scan.file_size - pos));
+            break;
+        }
+        const Result<BatchHeader> header = record::decode_batch_header(
+            buf, record::BatchLimits::kMaxBatchBytesCap, ErrorCode::corrupt_data);
+        if (!header.ok()) {
+            stop("invalid batch header: " + header.error().message());
+            break;
+        }
+        if (header->base_offset != scan.next_offset) {
+            stop(std::format("batch has base offset {}, expected {}", header->base_offset,
+                             scan.next_offset));
+            break;
+        }
+        if (header->batch_length > scan.file_size - pos) {
+            stop(std::format("batch declares {} bytes but only {} remain", header->batch_length,
+                             scan.file_size - pos));
+            break;
+        }
+        RIVET_TRY(read_into(*file, pos, header->batch_length, buf));
+        if (buf.size() != header->batch_length) {
+            stop("batch shorter than declared (file changed while reading?)");
+            break;
+        }
+        if (Result<BatchHeader> valid =
+                record::validate_batch(buf, limits, ErrorCode::corrupt_data);
+            !valid.ok()) {
+            stop(valid.error().message());
+            break;
+        }
+        const std::int64_t max_so_far = running_max
+                                            ? std::max(*running_max, header->max_timestamp_ms)
+                                            : header->max_timestamp_ms;
+        running_max = max_so_far;
+        scan.batch_starts.push_back({header->base_offset, pos, max_so_far});
+        ++scan.batches;
+        scan.records += header->record_count;
+        scan.next_offset = header->next_offset();
+        if (visitor != nullptr) {
+            RIVET_ASSIGN_OR_RETURN(const bool more, (*visitor)(pos, *header, buf));
+            if (!more) {
+                pos += header->batch_length;
+                scan.valid_end = pos;
+                scan.stopped_by_visitor = true;
+                return scan;
+            }
+        }
+        pos += header->batch_length;
+    }
+    scan.valid_end = scan.damage_position.value_or(scan.file_size);
+    if (!scan.damage.empty()) {
+        RIVET_ASSIGN_OR_RETURN(scan.valid_batch_after,
+                               find_valid_batch_after(*file, scan.file_size, scan.valid_end));
+    }
+    return scan;
+}
+
+Result<PartitionScan> scan_partition(io::FileSystem& fs, const fs::path& root,
+                                     const fs::path& rel_dir, const PartitionScanOptions& options,
+                                     std::vector<Finding>& findings, const BatchVisitor* visitor) {
+    PartitionScan out;
+    auto names = fs.list_directory(root / rel_dir);
+    if (!names.ok()) {
+        if (names.code() != ErrorCode::not_found) {
+            return std::move(names).error();
+        }
+        out.exists = false;
+        out.recovers = false;
+        findings.push_back({Severity::error, rel(rel_dir),
+                            "partition directory is missing; the partition would fail at startup"});
+        return out;
+    }
+
+    std::vector<std::uint64_t> bases;
+    std::vector<std::uint64_t> index_bases;
+    for (const std::string& name : *names) {
+        const fs::path path = rel_dir / name;
+        if (name.ends_with(".deleted") || name.ends_with(".tmp")) {
+            findings.push_back({Severity::warning, rel(path),
+                                "leftover of an interrupted segment removal or atomic write; "
+                                "startup removes it"});
+        } else if (const auto base = storage::parse_segment_file_name(name)) {
+            bases.push_back(*base);
+        } else if (const auto idx = parse_index_file_name(name)) {
+            index_bases.push_back(*idx);
+        } else {
+            findings.push_back({Severity::warning, rel(path), "unknown file; startup ignores it"});
+        }
+    }
+    std::sort(bases.begin(), bases.end());
+    for (const std::uint64_t b : index_bases) {
+        if (!std::binary_search(bases.begin(), bases.end(), b)) {
+            findings.push_back({Severity::warning, rel(rel_dir / storage::index_file_name(b)),
+                                "index without a segment; startup removes it"});
+        }
+    }
+    if (bases.empty()) {
+        return out;  // never written; startup creates segment 0
+    }
+    out.log_start_offset = bases.front();
+
+    for (std::size_t i = 0; i < bases.size(); ++i) {
+        const bool active = i + 1 == bases.size();
+        const fs::path seg_rel = rel_dir / storage::segment_file_name(bases[i]);
+        if (!active && bases[i + 1] <= options.first_offset) {
+            continue;  // every offset in it is below the range of interest
+        }
+        if (!out.segments.empty() && out.segments.back().next_offset != bases[i] && out.recovers) {
+            findings.push_back(
+                {Severity::error, rel(seg_rel),
+                 std::format("segment starts at offset {} but the previous one ends at {}; "
+                             "the partition would fail at startup",
+                             bases[i], out.segments.back().next_offset)});
+            out.recovers = false;
+            if (options.stop_at_damage) {
+                break;
+            }
+        }
+        RIVET_ASSIGN_OR_RETURN(SegmentScan scan,
+                               scan_segment(fs, root / seg_rel, bases[i], visitor));
+        const auto damage_at = scan.damage_position;
+        if (scan.unsupported_version) {
+            findings.push_back({Severity::error, rel(seg_rel),
+                                scan.header_problem + "; the partition would fail at startup"});
+            out.recovers = false;
+        } else if (!active) {
+            if (!scan.header_valid) {
+                findings.push_back({Severity::error, rel(seg_rel),
+                                    "sealed segment header is damaged: " + scan.header_problem, 0});
+                out.recovers = false;
+            } else if (!scan.damage.empty()) {
+                findings.push_back({Severity::error, rel(seg_rel),
+                                    "sealed segment is damaged: " + scan.damage, damage_at});
+                out.recovers = false;
+            } else if (scan.file_size > 0xFFFFFFFFULL) {
+                findings.push_back({Severity::error, rel(seg_rel), "sealed segment is too large"});
+                out.recovers = false;
+            } else if (scan.batches == 0) {
+                findings.push_back(
+                    {Severity::error, rel(seg_rel), "sealed segment contains no batches"});
+                out.recovers = false;
+            } else if (options.check_indexes && !scan.stopped_by_visitor) {
+                scan.index = check_index(fs, root, rel_dir, scan, findings);
+            }
+        } else if (!scan.header_valid) {
+            if (scan.valid_batch_after) {
+                findings.push_back(
+                    {Severity::error, rel(seg_rel),
+                     std::format("active segment header is damaged ({}) but a valid batch exists "
+                                 "at position {}; the partition would fail at startup",
+                                 scan.header_problem, *scan.valid_batch_after),
+                     0});
+                out.recovers = false;
+            } else {
+                findings.push_back(
+                    {Severity::warning, rel(seg_rel),
+                     std::format("interrupted segment creation ({}); startup rewrites the header "
+                                 "and discards {} bytes",
+                                 scan.header_problem, scan.file_size),
+                     0});
+            }
+        } else if (!scan.damage.empty()) {
+            if (scan.valid_batch_after) {
+                findings.push_back(
+                    {Severity::error, rel(seg_rel),
+                     std::format("mid-log corruption: {}; a valid batch follows at position {}; "
+                                 "the partition would fail at startup",
+                                 scan.damage, *scan.valid_batch_after),
+                     damage_at});
+                out.recovers = false;
+            } else {
+                findings.push_back({Severity::warning, rel(seg_rel),
+                                    std::format("torn tail: {}; startup truncates {} bytes",
+                                                scan.damage, scan.file_size - scan.valid_end),
+                                    damage_at});
+            }
+        }
+        out.records += scan.records;
+        out.bytes += scan.valid_end;
+        const bool stop = scan.stopped_by_visitor || (options.stop_at_damage && !out.recovers);
+        out.segments.push_back(std::move(scan));
+        if (stop) {
+            break;
+        }
+    }
+    out.log_end_offset =
+        out.segments.empty() ? out.log_start_offset : out.segments.back().next_offset;
+    return out;
+}
+
+}  // namespace rivet::operations
