@@ -4,8 +4,10 @@ rivet_add_gtest(rivet_operations_test
   LABEL operations
   TIMEOUT 300
   SOURCES
+    backup_test.cpp
     export_test.cpp
     fixture.cpp
     json_writer_test.cpp
+    manifest_test.cpp
     verify_test.cpp
   LIBS rivet_operations rivet_broker rivet_test_support)
