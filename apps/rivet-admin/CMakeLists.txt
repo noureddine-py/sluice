@@ -1,0 +1,5 @@
+add_executable(rivet-admin main.cpp)
+target_link_libraries(rivet-admin PRIVATE rivet_operations)
+target_compile_definitions(rivet-admin PRIVATE RIVET_VERSION="${PROJECT_VERSION}")
+rivet_set_warnings(rivet-admin)
+install(TARGETS rivet-admin RUNTIME DESTINATION bin)
