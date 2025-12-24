@@ -168,10 +168,11 @@ std::string render_text(const VerifyReport& report) {
                        report.partitions.size(), failed);
     for (const PartitionSummary& p : report.partitions) {
         out += std::format(
-            "    {}/{:<4} id {:<4} {} segments, offsets {}..{}, {} records, {} bytes{}\n", p.topic,
-            p.partition, p.topic_id, p.segments, p.log_start_offset, p.log_end_offset, p.records,
-            p.bytes, p.recovers ? "" : "  FAILS");
+            "    {:<20} id {:<4} {} segments, offsets {}..{}, {} records, {} bytes{}\n",
+            std::format("{}/{}", p.topic, p.partition), p.topic_id, p.segments, p.log_start_offset,
+            p.log_end_offset, p.records, p.bytes, p.recovers ? "" : "  FAILS");
     }
+
     std::size_t errors = 0;
     for (const Finding& f : report.findings) {
         errors += f.severity == Severity::error ? 1 : 0;
