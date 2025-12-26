@@ -1,0 +1,114 @@
+# rivet-admin
+
+`rivet-admin` inspects, exports, backs up and restores a data directory
+without a running server. Every command except `restore` (which only creates
+a new directory) is read-only towards the data directory.
+
+```
+rivet-admin verify [--json] [--no-lock] DATA_DIR
+rivet-admin export --topic NAME [--partition N] [--from OFFSET] [--to OFFSET] [--no-lock] DATA_DIR
+rivet-admin backup DATA_DIR DEST
+rivet-admin backup --verify BACKUP
+rivet-admin restore BACKUP TARGET
+rivet-admin --version | --help
+```
+
+Options are exact: `--name VALUE` or `--name=VALUE`, each at most once;
+anything unknown is a usage error. Numbers are decimal.
+
+| Exit code | Meaning |
+| ---: | --- |
+| 0 | Success. For `verify` and `backup --verify`: nothing to report. |
+| 1 | Findings: the data directory or backup is damaged, or an operation was refused because of damage. Details on stdout (`verify`, `backup --verify`) or stderr. |
+| 2 | Usage error. |
+| 3 | Cannot open or operate: the path is missing or not a data directory, the data format is unsupported, the directory is locked by `rivetd`, the destination already exists, or an I/O error. |
+
+## The lock
+
+`verify`, `export` and `backup` take the data directory's `LOCK`, exactly as
+`rivetd` does, so they refuse to run while the server is up:
+
+```
+rivet-admin: unavailable: /var/lib/rivet/LOCK is locked by another process (pid 4182); stop rivetd first (or, for verify and export only, pass --no-lock ...)
+```
+
+`--no-lock` (verify and export only) reads a live directory without the lock.
+The server may write while the files are read, so a torn tail or a short
+final batch can appear that a stopped server would not have; the report says
+the lock was not held. Backup never runs without the lock.
+
+Taking the lock rewrites `LOCK` with the tool's pid (for diagnostics); no
+other file is touched. A directory without `FORMAT` is refused before `LOCK`
+is opened, so pointing the tool at the wrong path changes nothing.
+
+## verify
+
+Reads everything startup reads, and reports what startup would repair,
+refuse or fail, without doing it:
+
+* `FORMAT` (missing: exit 3; another version: exit 3, `unsupported_format`);
+* the catalog: snapshot decode, then a replay of every metadata-log entry
+  from the snapshot's offset, as startup does but without journaling a new
+  incarnation; a metadata log that starts after the snapshot's offset; an
+  entry type this build does not know ("written by a newer server?");
+* every partition of every active topic: each segment's header; every batch
+  of sealed *and* active segments checked for its checksum and record
+  structure; offset continuity within and across segments; the active
+  segment's tail (a torn tail startup would truncate, versus mid-log
+  corruption, where a valid batch follows the damage); sealed-segment
+  indexes (missing, rejected, or passing their checksums while pointing at
+  the wrong batches);
+* around them: topic directories unknown to the catalog, `trash/` entries,
+  `*.deleted` and `*.tmp` leftovers, unknown files.
+
+Findings have a severity. **error**: data is at risk, or startup would fail
+the partition or refuse to start. **warning**: startup repairs or ignores it
+(torn tail, interrupted segment creation, missing or rejected index,
+leftovers, orphans). Topics being deleted are listed as notes; their files
+are not checked because startup finishes the deletion.
+
+### verify --json
+
+One JSON object (`schema_version` 1):
+
+```json
+{"schema_version":1,"tool":"rivet-admin verify","data_dir":"/var/lib/rivet","locked":true,
+ "clean":false,"summary":{"errors":1,"warnings":0},
+ "catalog":{"usable":true,"snapshot_applied_offset":26,"metadata_log_start_offset":21,
+            "metadata_log_end_offset":35,"entries_replayed":9,"incarnation":7,"topics":3},
+ "partitions":[{"topic":"orders","topic_id":1,"partition":0,"segments":10,"log_start_offset":0,
+                "log_end_offset":90,"records":90,"bytes":9056,"recovers":false}],
+ "findings":[{"severity":"error","path":"topics/1/0/00000000000000000081.log","position":32,
+              "message":"mid-log corruption: ...; a valid batch follows at position 291; ..."}],
+ "notes":[]}
+```
+
+`snapshot_applied_offset` is `null` without a snapshot; `position` is `null`
+when a finding is not about a byte position. Paths are relative to the data
+directory. Strings escape every byte outside printable ASCII as `\u00XX`.
+
+## export
+
+Writes the records of one topic to stdout as JSON lines, partitions in index
+order and records in offset order:
+
+```json
+{"topic":"events","partition":0,"offset":12,"timestamp_ms":1763208012345,"key":"dXNlci03","value":"a2V5ZWQ=","headers":[{"name":"dHJhY2U=","value":"YWJj"}]}
+```
+
+`key` is `null` for a record without one. Key, value and header names and
+values are base64 (RFC 4648, padded), so arbitrary bytes round-trip.
+`--from` is inclusive and `--to` exclusive; `--partition` selects one
+partition. A count goes to stderr.
+
+Export reads one batch at a time, so memory stays bounded by the largest
+batch (at most 64 MiB) whatever the topic's size. It exports what startup
+would keep: a torn tail is not exported. At damage that would fail the
+partition it stops, reports the finding on stderr and exits 1; the records
+before the damage have been written. To salvage the records after a damaged
+segment, run again with `--from` set to the first offset after it (`verify`
+shows the segment boundaries).
+
+## backup, backup --verify, restore
+
+See [backup-and-restore.md](backup-and-restore.md).

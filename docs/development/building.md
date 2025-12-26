@@ -58,7 +58,9 @@ their own timeout.
 | `stress` | label `stress` (release tree) |
 
 Test labels: `unit`; `recovery` (fault and crash campaigns,
-[recovery-testing.md](recovery-testing.md)), which every preset above runs;
+[recovery-testing.md](recovery-testing.md)) and `operations` (rivet-admin,
+[../operations/rivet-admin.md](../operations/rivet-admin.md)), which every
+preset above runs;
 `stress` (longer seeded campaigns, run nightly); `fuzz` (seed-corpus
 replay, present only when `RIVET_BUILD_FUZZERS=ON`).
 

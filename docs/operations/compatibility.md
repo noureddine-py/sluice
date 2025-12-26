@@ -52,7 +52,8 @@ does when it meets something it does not understand.
 
 There is no prior release, so the procedure is the general one:
 
-1. Take a consistent backup (see the backup runbook) and verify it.
+1. Take a consistent backup and verify it
+   ([backup-and-restore.md](backup-and-restore.md)).
 2. Stop `rivetd` (SIGTERM; it syncs `os-buffered` data and closes
    partitions).
 3. Install the new binary and run `rivetd --check-config` against the
