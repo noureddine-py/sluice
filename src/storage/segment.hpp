@@ -162,6 +162,18 @@ class Segment {
     [[nodiscard]] Status remove_files();
 
   private:
+    struct Located {
+        std::uint64_t position = 0;
+        record::BatchHeader header{};
+    };
+    // Walks batch headers from `position` to the batch containing `offset`.
+    [[nodiscard]] Result<Located> locate(std::uint64_t offset, std::uint64_t position,
+                                         std::uint64_t limit) const;
+    // As locate(), starting from the index; if the index leads somewhere that
+    // is not a batch boundary, rebuilds it and walks from the first batch.
+    [[nodiscard]] Result<Located> locate_via_index(std::uint64_t offset, std::uint64_t limit) const;
+    [[nodiscard]] Status rebuild_index() const;
+
     io::FileSystem* fs_;
     std::filesystem::path dir_;
     const std::uint64_t base_offset_;
@@ -170,7 +182,7 @@ class Segment {
     SegmentOptions options_;
 
     mutable std::mutex mu_;
-    OffsetIndex index_;
+    mutable OffsetIndex index_;  // replaced by rebuild_index() if found wrong
     std::uint64_t size_;
     std::uint64_t next_offset_;
     std::optional<std::int64_t> max_timestamp_ms_;

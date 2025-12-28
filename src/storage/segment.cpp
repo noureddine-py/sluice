@@ -328,8 +328,19 @@ Result<std::shared_ptr<Segment>> Segment::open_sealed(io::FileSystem& fs, const 
     }
 
     OffsetIndex* rebuild_target = recovery.index_rebuilt ? &*index : nullptr;
-    RIVET_ASSIGN_OR_RETURN(const ScanOutcome scan,
+    RIVET_ASSIGN_OR_RETURN(ScanOutcome scan,
                            scan_batches(*file, size, scan_position, scan_offset, rebuild_target));
+    if (!scan.invalid_reason.empty() && !recovery.index_rebuilt) {
+        // The stored index passed its own checks but disagrees with the log.
+        // The log is the authority (delivery.md section 8): discard the index
+        // and judge the segment by a full scan.
+        recovery.index_error = "index disagrees with the log: " + scan.invalid_reason;
+        recovery.index_rebuilt = true;
+        index.emplace(base_offset, options.index_interval_bytes);
+        indexed_max_ts.reset();
+        RIVET_ASSIGN_OR_RETURN(scan,
+                               scan_batches(*file, size, kSegmentHeaderSize, base_offset, &*index));
+    }
     if (!scan.invalid_reason.empty()) {
         return make_error(kCorrupt, "{}: sealed segment is damaged: {}", path.string(),
                           scan.invalid_reason);
@@ -501,22 +512,9 @@ Status Segment::write_index() const {
     return io::write_file_atomically(*fs_, index_path(), encoded);
 }
 
-Result<SegmentRead> Segment::read(std::uint64_t offset, std::uint32_t max_bytes,
-                                  std::uint64_t end_position) const {
-    std::uint64_t position = kSegmentHeaderSize;
-    std::uint64_t limit = 0;
-    {
-        const std::scoped_lock lock(mu_);
-        limit = std::min(end_position, size_);
-        if (const auto entry = index_.floor(offset)) {
-            position = entry->position;
-        }
-    }
-    const fs::path path = log_path();
-
-    // Skip forward to the batch containing `offset`, reading headers only.
+Result<Segment::Located> Segment::locate(std::uint64_t offset, std::uint64_t position,
+                                         std::uint64_t limit) const {
     Bytes head(kBatchHeaderSize);
-    BatchHeader first;
     for (;;) {
         if (position + kBatchHeaderSize > limit) {
             return make_error(ErrorCode::offset_out_of_range,
@@ -524,16 +522,70 @@ Result<SegmentRead> Segment::read(std::uint64_t offset, std::uint32_t max_bytes,
                               base_offset_);
         }
         RIVET_TRY(io::read_exact(*file_, position, head, kCorrupt));
-        RIVET_ASSIGN_OR_RETURN(first, record::decode_batch_header(head, kScanBatchLimit, kCorrupt));
-        if (first.next_offset() > offset) {
-            break;
+        RIVET_ASSIGN_OR_RETURN(const BatchHeader h,
+                               record::decode_batch_header(head, kScanBatchLimit, kCorrupt));
+        if (h.next_offset() > offset) {
+            if (h.base_offset > offset) {
+                return make_error(kCorrupt, "{}: batch at position {} starts at offset {}, past {}",
+                                  log_path().string(), position, h.base_offset, offset);
+            }
+            return Located{position, h};
         }
-        position += first.batch_length;
+        position += h.batch_length;
     }
-    if (first.base_offset > offset) {
-        return make_error(kCorrupt, "{}: batch at position {} starts at offset {}, past {}",
-                          path.string(), position, first.base_offset, offset);
+}
+
+Result<Segment::Located> Segment::locate_via_index(std::uint64_t offset,
+                                                   std::uint64_t limit) const {
+    std::optional<IndexEntry> entry;
+    {
+        const std::scoped_lock lock(mu_);
+        entry = index_.floor(offset);
     }
+    if (!entry) {
+        return locate(offset, kSegmentHeaderSize, limit);
+    }
+    Result<Located> found = locate(offset, entry->position, limit);
+    if (found.ok() || found.code() != kCorrupt) {
+        return found;
+    }
+    // The index led to something that is not a batch boundary. The log is
+    // the authority: rebuild the index from it and look again from the start,
+    // so a wrong index can cost a scan but never fail a healthy segment.
+    if (Status rebuilt = rebuild_index(); !rebuilt.ok()) {
+        return std::move(rebuilt).error();
+    }
+    return locate(offset, kSegmentHeaderSize, limit);
+}
+
+Status Segment::rebuild_index() const {
+    std::uint64_t size = 0;
+    {
+        const std::scoped_lock lock(mu_);
+        size = size_;
+    }
+    OffsetIndex fresh(base_offset_, options_.index_interval_bytes);
+    RIVET_ASSIGN_OR_RETURN(const ScanOutcome scan,
+                           scan_batches(*file_, size, kSegmentHeaderSize, base_offset_, &fresh));
+    if (!scan.invalid_reason.empty()) {
+        return make_error(kCorrupt, "{}: {}", log_path().string(), scan.invalid_reason);
+    }
+    const std::scoped_lock lock(mu_);
+    index_ = std::move(fresh);
+    return {};
+}
+
+Result<SegmentRead> Segment::read(std::uint64_t offset, std::uint32_t max_bytes,
+                                  std::uint64_t end_position) const {
+    std::uint64_t limit = 0;
+    {
+        const std::scoped_lock lock(mu_);
+        limit = std::min(end_position, size_);
+    }
+    const fs::path path = log_path();
+    RIVET_ASSIGN_OR_RETURN(const Located located, locate_via_index(offset, limit));
+    const std::uint64_t position = located.position;
+    const BatchHeader& first = located.header;
 
     // One read covers as many whole batches as fit in the budget; the first
     // batch is always included even if it alone exceeds the budget.

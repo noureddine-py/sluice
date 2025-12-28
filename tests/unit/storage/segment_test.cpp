@@ -1,5 +1,7 @@
 #include "storage/segment.hpp"
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 
 #include "record/batch_builder.hpp"
@@ -203,6 +205,68 @@ TEST_F(SegmentTest, SealedSegmentRebuildsMissingOrBadIndex) {
     ASSERT_TRUE(Segment::open_sealed(fs_, dir_.path(), 0, options_, missing).ok());
     EXPECT_TRUE(missing.index_rebuilt);
     EXPECT_TRUE(missing.index_error.empty());
+}
+
+// An index can pass its own checksums and still be wrong (for example if
+// written by a buggy or older tool). It must never be the authority: the
+// segment rebuilds it from the log instead of failing.
+TEST_F(SegmentTest, IndexThatDisagreesWithTheLogIsRebuiltNotTrusted) {
+    std::vector<std::uint64_t> starts;
+    {
+        auto seg = create();
+        starts = fill(*seg, 30, 2);
+        ASSERT_TRUE(seg->seal().ok());
+    }
+    const std::uint64_t size = file_size();
+    // Entries whose positions are off by one byte: valid checksums, wrong data.
+    OffsetIndex lying(0, options_.index_interval_bytes);
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+        const std::uint64_t pos = i == 0 ? starts[i] : starts[i] + 1;
+        lying.on_batch(i * 2, static_cast<std::uint32_t>(pos), 100, 1000);
+    }
+    ASSERT_TRUE(io::write_file_atomically(fs_, dir_.path() / index_file_name(0),
+                                          lying.encode(static_cast<std::uint32_t>(size)))
+                    .ok());
+    SegmentRecovery rec;
+    const auto seg = Segment::open_sealed(fs_, dir_.path(), 0, options_, rec);
+    ASSERT_TRUE(seg.ok()) << seg.error().to_string();
+    EXPECT_TRUE(rec.index_rebuilt);
+    EXPECT_NE(rec.index_error.find("disagrees with the log"), std::string::npos);
+    EXPECT_EQ((*seg)->next_offset(), 60U);
+    for (std::uint64_t o = 0; o < 60; o += 7) {
+        EXPECT_EQ(offsets_in((*seg)->read(o, 1, (*seg)->size_bytes())->data).front(), o - o % 2);
+    }
+}
+
+TEST_F(SegmentTest, ReadThroughAMisdirectingIndexEntryFallsBackToTheLog) {
+    std::vector<std::uint64_t> starts;
+    {
+        auto seg = create();
+        starts = fill(*seg, 30, 2);
+        ASSERT_TRUE(seg->seal().ok());
+    }
+    // Only an interior entry lies; the last one is right, so open_sealed's
+    // tail check passes and the lie is met by a read.
+    OffsetIndex lying(0, options_.index_interval_bytes);
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+        const bool lie = i == 12;  // entries fall on every third batch
+        lying.on_batch(i * 2, static_cast<std::uint32_t>(lie ? starts[i] + 3 : starts[i]), 100,
+                       1000);
+    }
+    ASSERT_TRUE(io::write_file_atomically(fs_, dir_.path() / index_file_name(0),
+                                          lying.encode(static_cast<std::uint32_t>(file_size())))
+                    .ok());
+    SegmentRecovery rec;
+    auto seg = Segment::open_sealed(fs_, dir_.path(), 0, options_, rec).value();
+    const auto entries = lying.entries();
+    const auto it = std::find_if(entries.begin(), entries.end(),
+                                 [&](const IndexEntry& e) { return e.relative_offset == 24; });
+    ASSERT_NE(it, entries.end());
+    ASSERT_EQ(it->position, starts[12] + 3) << "the lying entry is in the index";
+    const std::uint64_t target = it->relative_offset;
+    const auto r = seg->read(target, 1, seg->size_bytes());
+    ASSERT_TRUE(r.ok()) << r.error().to_string();
+    EXPECT_EQ(offsets_in(r->data).front(), target);
 }
 
 TEST_F(SegmentTest, SealedSegmentWithDamagedTailIsCorrupt) {

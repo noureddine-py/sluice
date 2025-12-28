@@ -255,13 +255,15 @@ TEST_F(VerifyTest, JsonReportNamesEveryFinding) {
     EXPECT_EQ(json.back(), '\n');
 }
 
-// DEFECT (reported to Hassan). Delivery contract section 8: "Derived
+// Regression test for a defect this suite found (fixed by Hassan: a stored
+// index that disagrees with the log is discarded and rebuilt). Delivery
+// contract section 8: "Derived
 // indexes are rebuilt whenever they disagree with the log." Segment::
 // open_sealed trusts an index whose checksums pass and starts its
 // verification scan at the last entry; if that entry does not point at a
 // batch boundary, the intact segment is reported as damaged and the
 // partition starts failed instead of the index being rebuilt.
-TEST_F(VerifyTest, DISABLED_StartupRebuildsAnIndexThatDisagreesWithTheLog) {
+TEST_F(VerifyTest, StartupRebuildsAnIndexThatDisagreesWithTheLog) {
     const auto segments = test::segment_files(orders0());
     const std::uint64_t base = test::segment_base(segments[0]);
     const auto size = static_cast<std::uint32_t>(fs::file_size(segments[0]));
