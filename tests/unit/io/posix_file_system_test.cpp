@@ -111,6 +111,27 @@ TEST_F(PosixFileSystemTest, LockIsExclusiveAcrossProcesses) {
     EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
+TEST_F(PosixFileSystemTest, SharedLocksCoexistAndExcludeTheExclusiveHolder) {
+    EXPECT_EQ(fs_.lock_shared(dir_ / "LOCK").code(), ErrorCode::not_found)
+        << "a shared lock never creates the file";
+    { ASSERT_TRUE(fs_.lock_exclusive(dir_ / "LOCK").ok()); }
+    const auto before = read_file(fs_, dir_ / "LOCK", 64).value();
+
+    auto a = fs_.lock_shared(dir_ / "LOCK");
+    auto b = fs_.lock_shared(dir_ / "LOCK");
+    ASSERT_TRUE(a.ok() && b.ok()) << "shared holders coexist";
+    EXPECT_EQ(fs_.lock_exclusive(dir_ / "LOCK").code(), ErrorCode::unavailable);
+    a.value().reset();
+    b.value().reset();
+    EXPECT_EQ(read_file(fs_, dir_ / "LOCK", 64).value(), before) << "shared locks never write";
+
+    auto exclusive = fs_.lock_exclusive(dir_ / "LOCK");
+    ASSERT_TRUE(exclusive.ok());
+    const auto refused = fs_.lock_shared(dir_ / "LOCK");
+    EXPECT_EQ(refused.code(), ErrorCode::unavailable);
+    EXPECT_NE(refused.error().message().find("pid"), std::string::npos);
+}
+
 TEST_F(PosixFileSystemTest, AtomicWriteReplacesContents) {
     const auto path = dir_ / "snapshot";
     ASSERT_TRUE(write_file_atomically(fs_, path, as_bytes("version-1")).ok());

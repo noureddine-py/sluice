@@ -30,6 +30,8 @@ std::string_view to_string(FsOp op) noexcept {
             return "exists";
         case FsOp::lock_exclusive:
             return "lock_exclusive";
+        case FsOp::lock_shared:
+            return "lock_shared";
         case FsOp::available_bytes:
             return "available_bytes";
         case FsOp::read_at:
@@ -318,6 +320,12 @@ Result<std::unique_ptr<io::FileLock>> FaultInjectionFileSystem::lock_exclusive(
     const fs::path& path) {
     RIVET_TRY(admit(FsOp::lock_exclusive, true, path));
     return base_.lock_exclusive(path);
+}
+
+Result<std::unique_ptr<io::FileLock>> FaultInjectionFileSystem::lock_shared(const fs::path& path) {
+    // Not a mutation: the file is neither created nor written.
+    RIVET_TRY(admit(FsOp::lock_shared, false, path));
+    return base_.lock_shared(path);
 }
 
 Result<std::uint64_t> FaultInjectionFileSystem::available_bytes(const fs::path& path) {

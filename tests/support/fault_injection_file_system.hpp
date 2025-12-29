@@ -48,6 +48,7 @@ enum class FsOp : std::uint8_t {
     list_directory,
     exists,
     lock_exclusive,
+    lock_shared,
     available_bytes,
     read_at,
     write_at,
@@ -141,6 +142,8 @@ class FaultInjectionFileSystem final : public io::FileSystem {
         const std::filesystem::path& path) override;
     [[nodiscard]] Result<bool> exists(const std::filesystem::path& path) override;
     [[nodiscard]] Result<std::unique_ptr<io::FileLock>> lock_exclusive(
+        const std::filesystem::path& path) override;
+    [[nodiscard]] Result<std::unique_ptr<io::FileLock>> lock_shared(
         const std::filesystem::path& path) override;
     [[nodiscard]] Result<std::uint64_t> available_bytes(const std::filesystem::path& path) override;
 

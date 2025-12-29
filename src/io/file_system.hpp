@@ -116,6 +116,14 @@ class FileSystem {
     [[nodiscard]] virtual Result<std::unique_ptr<FileLock>> lock_exclusive(
         const std::filesystem::path& path) = 0;
 
+    // Takes a shared lock on an existing file without creating or writing
+    // it. Any number of shared holders may coexist; they exclude an exclusive
+    // holder and are excluded by one (unavailable, naming the holder's pid).
+    // not_found if the file does not exist. Read-only tools use this so they
+    // never modify the directory they inspect.
+    [[nodiscard]] virtual Result<std::unique_ptr<FileLock>> lock_shared(
+        const std::filesystem::path& path) = 0;
+
     // Bytes available to unprivileged users on the filesystem holding `path`.
     [[nodiscard]] virtual Result<std::uint64_t> available_bytes(
         const std::filesystem::path& path) = 0;

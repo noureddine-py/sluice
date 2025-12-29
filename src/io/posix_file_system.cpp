@@ -318,6 +318,25 @@ class PosixFileSystem final : public FileSystem {
         return std::unique_ptr<FileLock>(std::make_unique<PosixFileLock>(std::move(fd)));
     }
 
+    Result<std::unique_ptr<FileLock>> lock_shared(const fs::path& path) override {
+        RIVET_ASSIGN_OR_RETURN(UniqueFd fd, open_fd(path, O_RDONLY));
+        for (;;) {
+            if (::flock(fd.get(), LOCK_SH | LOCK_NB) == 0) {
+                break;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EWOULDBLOCK) {
+                const std::string holder = read_lock_holder(fd.get());
+                return make_error(ErrorCode::unavailable, "{} is locked by another process{}",
+                                  path.string(), holder.empty() ? "" : " (pid " + holder + ")");
+            }
+            return errno_error(errno, "flock", path);
+        }
+        return std::unique_ptr<FileLock>(std::make_unique<PosixFileLock>(std::move(fd)));
+    }
+
     Result<std::uint64_t> available_bytes(const fs::path& path) override {
         struct statvfs st {};
         if (::statvfs(path.c_str(), &st) != 0) {
