@@ -53,9 +53,9 @@ Two sessions so far:
 One session so far: the GitHub Actions CI matrix, the cloc-based source and
 history audit, format and clang-tidy scripts, coverage reporting, the
 fault-injecting filesystem, crash and fault campaigns for storage and the
-catalog, fuzz targets with generated seed corpora, the nightly workflow. Now
-working on operational tooling (`rivet-admin` verify, export, backup,
-restore) and runbooks.
+catalog, fuzz targets with generated seed corpora, the nightly workflow, and
+the operational tooling: `rivet-admin` verify, export, backup (SHA-256
+manifest) and restore, with the backup guide and runbooks.
 
 ## Reviews that changed the code
 
@@ -72,6 +72,9 @@ that led to changes, with the commits that addressed them.
 | Midat (server review) | Concurrent publishes could reach the append out of order | `525e77a` |
 | Midat (protocol review) | Fetch budget rule referred to a server-wide frame size instead of the client's advertised limit | `4c63a16` |
 | Hassan (integration review) | Six clang-tidy findings across storage, consumer and the frame decoder | `b7f9edd` |
+| Noureddine Mermoune's fuzz target (first hosted libFuzzer run) | A topic id of `UINT64_MAX` wrapped the catalog's id counter | `ceee3c6` |
+| Noureddine Mermoune (verify development) | A stored index that passed its checksums but disagreed with the log failed the partition instead of being rebuilt | `59950ce` |
+| Noureddine Mermoune (operations) | Read-only tools had to take the writing exclusive lock | `929538b` |
 
 ## Human contributors
 
