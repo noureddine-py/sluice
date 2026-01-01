@@ -1,3 +1,4 @@
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -130,6 +131,21 @@ TEST_F(PosixFileSystemTest, SharedLocksCoexistAndExcludeTheExclusiveHolder) {
     const auto refused = fs_.lock_shared(dir_ / "LOCK");
     EXPECT_EQ(refused.code(), ErrorCode::unavailable);
     EXPECT_NE(refused.error().message().find("pid"), std::string::npos);
+}
+
+TEST_F(PosixFileSystemTest, PermissionErrorsMapToPermissionDenied) {
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "root bypasses directory permissions";
+    }
+    const auto locked = dir_ / "readonly";
+    ASSERT_TRUE(fs_.create_directory(locked).ok());
+    ASSERT_EQ(::chmod(locked.c_str(), 0500), 0);
+    const auto denied = fs_.open(locked / "f", OpenMode::create_exclusive);
+    ASSERT_EQ(::chmod(locked.c_str(), 0700), 0);  // let TempDir clean up
+    ASSERT_FALSE(denied.ok());
+    EXPECT_EQ(denied.code(), ErrorCode::permission_denied);
+    EXPECT_NE(denied.error().message().find("readonly/f"), std::string::npos)
+        << "the message names the path";
 }
 
 TEST_F(PosixFileSystemTest, AtomicWriteReplacesContents) {

@@ -1,5 +1,7 @@
 #include <memory>
+#include <set>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -83,6 +85,52 @@ TEST(Error, WithContextKeepsCode) {
     const Error e = with_context(Error(ErrorCode::io_error, "EIO"), "sync segment 7");
     EXPECT_EQ(e.code(), ErrorCode::io_error);
     EXPECT_EQ(e.message(), "sync segment 7: EIO");
+}
+
+// Names appear in logs, metrics labels and client output, so each code must
+// have exactly one, and it must not silently change.
+TEST(ErrorCode, EveryCodeHasAUniqueName) {
+    const std::vector<std::pair<ErrorCode, std::string_view>> all{
+        {ErrorCode::ok, "ok"},
+        {ErrorCode::invalid_argument, "invalid_argument"},
+        {ErrorCode::not_found, "not_found"},
+        {ErrorCode::already_exists, "already_exists"},
+        {ErrorCode::resource_exhausted, "resource_exhausted"},
+        {ErrorCode::timed_out, "timed_out"},
+        {ErrorCode::cancelled, "cancelled"},
+        {ErrorCode::unavailable, "unavailable"},
+        {ErrorCode::permission_denied, "permission_denied"},
+        {ErrorCode::unauthenticated, "unauthenticated"},
+        {ErrorCode::unsupported, "unsupported"},
+        {ErrorCode::internal, "internal"},
+        {ErrorCode::throttled, "throttled"},
+        {ErrorCode::corrupt_data, "corrupt_data"},
+        {ErrorCode::io_error, "io_error"},
+        {ErrorCode::no_space, "no_space"},
+        {ErrorCode::storage_failure, "storage_failure"},
+        {ErrorCode::unsupported_format, "unsupported_format"},
+        {ErrorCode::unknown_topic, "unknown_topic"},
+        {ErrorCode::unknown_partition, "unknown_partition"},
+        {ErrorCode::topic_deleted, "topic_deleted"},
+        {ErrorCode::topic_being_deleted, "topic_being_deleted"},
+        {ErrorCode::partition_unavailable, "partition_unavailable"},
+        {ErrorCode::offset_out_of_range, "offset_out_of_range"},
+        {ErrorCode::record_too_large, "record_too_large"},
+        {ErrorCode::unknown_producer, "unknown_producer"},
+        {ErrorCode::fenced, "fenced"},
+        {ErrorCode::unknown_member, "unknown_member"},
+        {ErrorCode::rebalance_required, "rebalance_required"},
+        {ErrorCode::protocol_error, "protocol_error"},
+        {ErrorCode::unsupported_version, "unsupported_version"},
+        {ErrorCode::connection_lost, "connection_lost"},
+        {ErrorCode::outcome_unknown, "outcome_unknown"},
+        {ErrorCode::not_sent, "not_sent"},
+    };
+    std::set<std::string_view> names;
+    for (const auto& [code, name] : all) {
+        EXPECT_EQ(to_string(code), name);
+        EXPECT_TRUE(names.insert(to_string(code)).second) << name << " is used twice";
+    }
 }
 
 TEST(ErrorCode, NamesAreStableAndUnknownCodesPrintable) {
