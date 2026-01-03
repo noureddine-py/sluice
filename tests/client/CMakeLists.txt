@@ -1,0 +1,21 @@
+# SDK tests.
+#
+# rivet_client_test: the public SDK (Client) against a
+# real broker and server on 127.0.0.1 from the integration fixture, over real
+# sockets, with a fault-injecting TCP proxy for lost answers and cut
+# connections.
+rivet_add_gtest(rivet_client_test
+  LABEL integration
+  TIMEOUT 120
+  SOURCES
+    client_failure_test.cpp
+    client_test.cpp
+    support/fault_proxy.cpp
+    ../integration/support/test_client.cpp
+  LIBS rivet_client rivet_server rivet_test_support)
+
+# rivet_client_unit_test: SDK internals that need no server.
+rivet_add_gtest(rivet_client_unit_test
+  LABEL unit
+  SOURCES client_unit_test.cpp
+  LIBS rivet_client rivet_test_support)
