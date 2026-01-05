@@ -1,4 +1,4 @@
-// SDK internals that need no server: backoff, record
+// SDK internals that need no server: backoff, the key partitioner, record
 // encoding and decoding, and the wire sets built from caller input.
 
 #include <chrono>
@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <rivet/producer.hpp>
 #include <rivet/types.hpp>
 
 #include "client/backoff.hpp"
@@ -46,6 +47,17 @@ TEST(BackoffTest, JitterStaysInTheUpperHalfOfTheCeiling) {
         varied = varied || d != first;
     }
     EXPECT_TRUE(varied);
+}
+
+TEST(PartitionerTest, MatchesTheDocumentedFnv1aValues) {
+    // Golden values: changing the partitioner would move keys between
+    // partitions of existing topics.
+    EXPECT_EQ(partition_for_key("", 4), 1U);   // 0xcbf29ce484222325 % 4
+    EXPECT_EQ(partition_for_key("a", 7), 5U);  // 0xaf63dc4c8601ec8c % 7
+    EXPECT_EQ(partition_for_key("foobar", 1024), 1000U);
+    EXPECT_EQ(partition_for_key("user-42", 4), 3U);
+    EXPECT_EQ(partition_for_key("order-1001", 7), 0U);
+    EXPECT_EQ(partition_for_key(std::string("\0\xff", 2), 1), 0U);
 }
 
 TEST(WireTest, EncodedRecordSizeMatchesTheBatchBuilder) {

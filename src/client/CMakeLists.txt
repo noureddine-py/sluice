@@ -7,6 +7,7 @@ add_library(rivet_client STATIC
   backoff.cpp
   client.cpp
   core.cpp
+  producer.cpp
   types.cpp
   wire.cpp)
 target_link_libraries(rivet_client PUBLIC rivet_protocol rivet_record PRIVATE rivet_dep_asio)
