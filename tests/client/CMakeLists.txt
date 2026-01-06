@@ -1,6 +1,6 @@
 # SDK tests.
 #
-# rivet_client_test: the public SDK (Client, Producer) against a
+# rivet_client_test: the public SDK (Client, Producer, Consumer) against a
 # real broker and server on 127.0.0.1 from the integration fixture, over real
 # sockets, with a fault-injecting TCP proxy for lost answers and cut
 # connections.
@@ -10,6 +10,7 @@ rivet_add_gtest(rivet_client_test
   SOURCES
     client_failure_test.cpp
     client_test.cpp
+    consumer_test.cpp
     producer_test.cpp
     support/fault_proxy.cpp
     ../integration/support/test_client.cpp

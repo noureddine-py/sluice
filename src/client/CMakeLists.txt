@@ -6,6 +6,7 @@
 add_library(rivet_client STATIC
   backoff.cpp
   client.cpp
+  consumer.cpp
   core.cpp
   producer.cpp
   types.cpp
