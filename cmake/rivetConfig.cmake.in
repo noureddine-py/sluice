@@ -1,0 +1,16 @@
+# CMake package for the Rivet client SDK.
+#
+#   find_package(rivet 0.1 REQUIRED)
+#   target_link_libraries(app PRIVATE rivet::client)
+#
+# rivet::client is a static library with every internal dependency bundled;
+# it needs only the platform's threads library.
+
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+
+include("${CMAKE_CURRENT_LIST_DIR}/rivetTargets.cmake")
+
+check_required_components(rivet)

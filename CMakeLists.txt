@@ -19,8 +19,11 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(RIVET_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
 option(RIVET_BUILD_FUZZERS "Build fuzz targets (libFuzzer with Clang, corpus replay otherwise)" OFF)
 option(RIVET_BUILD_BENCH "Build rivet-bench" ${PROJECT_IS_TOP_LEVEL})
+option(RIVET_BUILD_EXAMPLES "Build the client SDK examples" ${PROJECT_IS_TOP_LEVEL})
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 include(RivetWarnings)
 include(RivetSanitizers)
 
@@ -29,6 +32,10 @@ include(RivetDependencies)
 
 add_subdirectory(src)
 add_subdirectory(apps)
+
+if(RIVET_BUILD_EXAMPLES)
+  add_subdirectory(examples)
+endif()
 
 if(RIVET_BUILD_TESTS)
   enable_testing()
