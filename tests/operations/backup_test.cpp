@@ -11,6 +11,7 @@
 #include "operations/catalog_reader.hpp"
 #include "operations/fixture.hpp"
 #include "operations/verify.hpp"
+#include "record/batch_format.hpp"
 #include "support/fault_injection_file_system.hpp"
 #include "support/temp_dir.hpp"
 
@@ -53,8 +54,8 @@ class BackupTest : public ::testing::Test {
 
 TEST_F(BackupTest, RestoreReproducesTheLogicalState) {
     const test::LogicalState before = test::read_logical_state(root_);
-    ASSERT_EQ(before.topics.size(), 3U);
-    ASSERT_EQ(before.partitions.size(), 4U);
+    ASSERT_EQ(before.topics.size(), 4U);
+    ASSERT_EQ(before.partitions.size(), 5U);
     ASSERT_GT((before.partitions.at({"logs", 0}).log_start_offset), 0U);
     ASSERT_EQ(before.topics.at("events").config.durability, storage::Durability::os_buffered);
     ASSERT_FALSE(before.positions.empty());
@@ -62,8 +63,8 @@ TEST_F(BackupTest, RestoreReproducesTheLogicalState) {
     const BackupOutcome outcome = backup();
     ASSERT_TRUE(outcome.completed);
     const Manifest& m = outcome.manifest;
-    EXPECT_EQ(m.topics.size(), 3U);
-    EXPECT_EQ(m.partitions.size(), 4U);
+    EXPECT_EQ(m.topics.size(), 4U);
+    EXPECT_EQ(m.partitions.size(), 5U);
     EXPECT_TRUE(m.snapshot_applied_offset.has_value());
     EXPECT_GT(m.metadata_log_start, 0U);
     EXPECT_FALSE(fs::exists(backup_ / "LOCK"));
@@ -77,6 +78,13 @@ TEST_F(BackupTest, RestoreReproducesTheLogicalState) {
     ASSERT_TRUE(restored.ok()) << restored.error().to_string();
     ASSERT_TRUE(restored->completed);
     EXPECT_TRUE(verify_data_directory(fs_, target_, {}).value().clean());
+
+    ASSERT_FALSE(before.partitions.at({"zipped", 0}).batches.empty());
+    const auto first = record::decode_batch_header(before.partitions.at({"zipped", 0}).batches,
+                                                   record::BatchLimits::kMaxBatchBytesCap,
+                                                   ErrorCode::corrupt_data);
+    ASSERT_TRUE(first.ok());
+    EXPECT_EQ(first->compression(), record::Compression::zstd) << "compressed batches are covered";
 
     const test::LogicalState after = test::read_logical_state(target_);
     EXPECT_EQ(after.topics, before.topics);

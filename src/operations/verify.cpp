@@ -81,9 +81,13 @@ Result<VerifyReport> verify_data_directory(io::FileSystem& fs, const fs::path& r
     VerifyReport report;
     report.data_dir = root;
     report.locked = lock != nullptr;
-    if (!report.locked) {
+    if (!options.take_lock) {
         report.notes.emplace_back(
             "LOCK was not taken (--no-lock): the directory may have changed while it was read");
+    } else if (!report.locked) {
+        report.notes.emplace_back(
+            "LOCK does not exist: no rivetd has opened this directory, so there was nothing to "
+            "lock");
     }
 
     Status status;

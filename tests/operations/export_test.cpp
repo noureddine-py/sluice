@@ -61,6 +61,14 @@ TEST_F(ExportTest, ExportsEveryRecordWithKeysAndHeadersInBase64) {
                                      "{\"name\":\"ZW1wdHk=\",\"value\":\"\"}]}"));
 }
 
+TEST_F(ExportTest, DecompressesZstdBatches) {
+    std::vector<std::string> lines;
+    ASSERT_TRUE(run({.topic = "zipped"}, lines).ok());
+    ASSERT_EQ(lines.size(), 48U);
+    const std::string value = "z-5-" + std::string(40, 'x');
+    EXPECT_THAT(lines[5], HasSubstr("\"value\":\"" + base64_encode(as_bytes(value)) + "\""));
+}
+
 TEST_F(ExportTest, SelectsAPartitionAndAnOffsetRange) {
     std::vector<std::string> lines;
     ASSERT_TRUE(

@@ -58,8 +58,7 @@ and read the findings for the partition (`topics/<topic id>/<index>/…`):
 | Finding | Meaning | Do |
 | --- | --- | --- |
 | warning `torn tail ... startup truncates N bytes` | an unfinished write at the end of the active segment | nothing; startup truncates it |
-| warning `index missing` / `index rejected` | derived data | nothing; startup rebuilds it |
-| error `index passes its checksums but disagrees with the log` | the index would misdirect reads or recovery | delete that `.idx` file (derived data), then start `rivetd` |
+| warning `index missing` / `index rejected` / `index passes its checksums but disagrees with the log` | derived data | nothing; startup rebuilds it |
 | error `mid-log corruption ... at position P; a valid batch follows` | damage inside the log, not an unfinished write | see below |
 | error `sealed segment is damaged` / `header is damaged` | damage in an immutable segment | see below |
 | error `segment starts at offset X but the previous one ends at Y` | a segment file is missing | see below |

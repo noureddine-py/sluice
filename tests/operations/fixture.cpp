@@ -43,8 +43,9 @@ T run(broker::Broker& b, asio::awaitable<T> coro) {
     return asio::co_spawn(b.blocking_executor(), std::move(coro), asio::use_future).get();
 }
 
-Bytes padded_batch(const std::string& prefix, int first, int count) {
-    record::BatchBuilder builder{record::BatchLimits{}};
+Bytes padded_batch(const std::string& prefix, int first, int count,
+                   record::Compression compression = record::Compression::none) {
+    record::BatchBuilder builder{record::BatchLimits{}, compression};
     std::vector<std::string> values;
     values.reserve(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {
@@ -80,7 +81,8 @@ void populate_data_directory(const fs::path& root) {
     for (const auto& [name, partitions, config] :
          {std::tuple{"orders", 2U, small(storage::Durability::fsync)},
           std::tuple{"events", 1U, small(storage::Durability::os_buffered)},
-          std::tuple{"logs", 1U, logs}}) {
+          std::tuple{"logs", 1U, logs},
+          std::tuple{"zipped", 1U, small(storage::Durability::fsync)}}) {
         const auto created = run(b, b.create_topic(name, partitions, config));
         ASSERT_TRUE(created.ok()) << created.error().to_string();
     }
@@ -108,6 +110,11 @@ void populate_data_directory(const fs::path& root) {
     }
     for (int i = 0; i < 40; ++i) {
         ASSERT_TRUE(run(b, b.publish("logs", 0, padded_batch("l", 3 * i, 3))).ok());
+    }
+    for (int i = 0; i < 12; ++i) {
+        ASSERT_TRUE(
+            run(b, b.publish("zipped", 0, padded_batch("z", 4 * i, 4, record::Compression::zstd)))
+                .ok());
     }
 
     // Enough commits to roll the metadata log and snapshot it.
@@ -197,7 +204,7 @@ LogicalState read_logical_state(const fs::path& root) {
 std::map<std::string, std::string> snapshot_tree(const fs::path& root) {
     std::map<std::string, std::string> out;
     for (const auto& entry : fs::recursive_directory_iterator(root)) {
-        if (!entry.is_regular_file() || entry.path().filename() == "LOCK") {
+        if (!entry.is_regular_file()) {
             continue;
         }
         std::ifstream in(entry.path(), std::ios::binary);

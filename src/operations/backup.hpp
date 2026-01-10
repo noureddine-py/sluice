@@ -2,8 +2,8 @@
 
 // rivet-admin backup and restore (docs/operations/backup-and-restore.md).
 //
-// Backup is offline in 0.1: it holds the data directory's LOCK, so rivetd is
-// not running and nothing changes while files are copied. The boundary is
+// Backup is offline in 0.1: it holds a shared lock on the data directory's
+// LOCK, so rivetd is not running and nothing changes while files are copied. The boundary is
 // the state startup would recover: FORMAT, the catalog snapshot, the
 // metadata log and every partition of every active topic, each segment cut
 // at the end recovery keeps (a torn tail is left out). Indexes are derived:

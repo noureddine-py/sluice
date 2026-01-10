@@ -25,8 +25,10 @@ anything unknown is a usage error. Numbers are decimal.
 
 ## The lock
 
-`verify`, `export` and `backup` take the data directory's `LOCK`, exactly as
-`rivetd` does, so they refuse to run while the server is up:
+`verify`, `export` and `backup` take a *shared* lock on the data directory's
+`LOCK`. It excludes `rivetd`'s exclusive lock, so the tools refuse to run
+while the server is up and the server cannot start while they read, but any
+number of tools may run at once:
 
 ```
 rivet-admin: unavailable: /var/lib/rivet/LOCK is locked by another process (pid 4182); stop rivetd first (or, for verify and export only, pass --no-lock ...)
@@ -37,9 +39,11 @@ The server may write while the files are read, so a torn tail or a short
 final batch can appear that a stopped server would not have; the report says
 the lock was not held. Backup never runs without the lock.
 
-Taking the lock rewrites `LOCK` with the tool's pid (for diagnostics); no
-other file is touched. A directory without `FORMAT` is refused before `LOCK`
-is opened, so pointing the tool at the wrong path changes nothing.
+The shared lock never creates or writes `LOCK`: these commands modify no
+file at all. A directory whose `LOCK` does not exist has never been opened by
+`rivetd` (a fresh restore, for example); there is nothing to lock and the
+report notes it. A directory without `FORMAT` is refused before `LOCK` is
+looked at, so pointing the tool at the wrong path changes nothing.
 
 ## verify
 
@@ -57,14 +61,20 @@ refuse or fail, without doing it:
   segment's tail (a torn tail startup would truncate, versus mid-log
   corruption, where a valid batch follows the damage); sealed-segment
   indexes (missing, rejected, or passing their checksums while pointing at
-  the wrong batches);
+  the wrong batches: startup rebuilds all three);
 * around them: topic directories unknown to the catalog, `trash/` entries,
   `*.deleted` and `*.tmp` leftovers, unknown files.
 
 Findings have a severity. **error**: data is at risk, or startup would fail
 the partition or refuse to start. **warning**: startup repairs or ignores it
-(torn tail, interrupted segment creation, missing or rejected index,
-leftovers, orphans). Topics being deleted are listed as notes; their files
+(torn tail, interrupted segment creation, a missing, rejected or disagreeing
+index, leftovers, orphans).
+
+`verify` does not reuse the storage code that writes and recovers segments:
+that code repairs what it opens. It implements the documented format
+(`docs/contracts/storage-format.md`) a second time, read-only, which also
+makes it an independent check of the writer: a disagreement between the two
+shows up as a finding. Topics being deleted are listed as notes; their files
 are not checked because startup finishes the deletion.
 
 ### verify --json

@@ -154,11 +154,9 @@ IndexState check_index(io::FileSystem& fs, const fs::path& root, const fs::path&
         return IndexState::rejected;
     }
     if (const auto problem = index_disagreement(*index, scan)) {
-        // Startup accepts an index whose checksums and last entry are right,
-        // so a wrong earlier entry would misdirect reads and fail the partition.
-        findings.push_back({Severity::error, rel(idx_rel),
-                            "index passes its checksums but disagrees with the log: " + *problem
-                                + "; delete it so startup rebuilds it"});
+        findings.push_back({Severity::warning, rel(idx_rel),
+                            "index passes its checksums but disagrees with the log (" + *problem
+                                + "); startup rebuilds it"});
         return IndexState::disagrees;
     }
     return IndexState::valid;
@@ -190,6 +188,7 @@ record::BatchLimits format_limits() noexcept {
     l.max_header_name_bytes = L::kMaxShortFieldCap;
     l.max_header_value_bytes = L::kMaxShortFieldCap;
     l.max_metadata_bytes = L::kMaxMetadataBytesCap;
+    l.max_uncompressed_bytes = L::kMaxUncompressedBytesCap;
     return l;
 }
 

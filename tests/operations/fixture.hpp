@@ -42,7 +42,8 @@ inline const std::vector<std::string> kFixtureGroups{"billing", "audit"};
 
 // Creates `root` with the Broker and fills it: "orders" (fsync, 2
 // partitions, 1 KiB segments, several sealed), "events" (os-buffered),
-// "logs" (fsync, retention by size that has removed segments), committed
+// "logs" (fsync, retention by size that has removed segments), "zipped"
+// (fsync, every batch zstd-compressed), committed
 // positions for kFixtureGroups, and enough metadata traffic for snapshots
 // and compaction of the metadata log. The Broker is shut down on return.
 void populate_data_directory(const std::filesystem::path& root);
@@ -51,8 +52,8 @@ void populate_data_directory(const std::filesystem::path& root);
 // and reads everything back.
 [[nodiscard]] LogicalState read_logical_state(const std::filesystem::path& root);
 
-// Every regular file under `root` except LOCK (whose holder pid any lock
-// taker rewrites), mapped to its contents: the "nothing was modified" proof.
+// Every regular file under `root`, LOCK included, mapped to its contents: the
+// "nothing was modified" proof.
 [[nodiscard]] std::map<std::string, std::string> snapshot_tree(const std::filesystem::path& root);
 
 // Path of a partition directory, and of its segment files in offset order.

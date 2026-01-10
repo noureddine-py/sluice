@@ -21,12 +21,14 @@
 
 namespace rivet::operations {
 
-// Opens `root` for a tool: not_found if it does not exist or has no FORMAT
-// marker, unsupported_format if FORMAT names another layout version, and,
-// with `take_lock`, unavailable (naming the holder's pid) if rivetd or
-// another tool holds LOCK. The lock is held while the returned object lives;
-// without `take_lock` it is null. FORMAT is checked before LOCK is touched,
-// so a directory that is not a data directory is left untouched.
+// Opens `root` for a read-only tool: not_found if it does not exist or has
+// no FORMAT marker, unsupported_format if FORMAT names another layout
+// version, and, with `take_lock`, unavailable (naming the holder's pid) if
+// rivetd holds LOCK. The lock is shared - it excludes rivetd, not other
+// tools - and never creates or writes LOCK; it is held while the returned
+// object lives. The result is null without `take_lock`, or when LOCK does
+// not exist because no rivetd has opened the directory. FORMAT is checked
+// before LOCK is touched.
 [[nodiscard]] Result<std::unique_ptr<io::FileLock>> open_data_directory(
     io::FileSystem& fs, const std::filesystem::path& root, bool take_lock);
 

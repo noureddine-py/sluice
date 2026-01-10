@@ -35,7 +35,15 @@ Result<std::unique_ptr<io::FileLock>> open_data_directory(io::FileSystem& fs, co
     if (!take_lock) {
         return std::unique_ptr<io::FileLock>();
     }
-    auto lock = fs.lock_exclusive(root / "LOCK");
+    // A shared lock excludes rivetd's exclusive one without writing LOCK, and
+    // lets several read-only tools run at once. A directory without LOCK has
+    // never been opened by rivetd (a fresh restore, for example): there is
+    // nothing to lock.
+    RIVET_ASSIGN_OR_RETURN(const bool has_lock_file, fs.exists(root / "LOCK"));
+    if (!has_lock_file) {
+        return std::unique_ptr<io::FileLock>();
+    }
+    auto lock = fs.lock_shared(root / "LOCK");
     if (!lock.ok()) {
         if (lock.code() == ErrorCode::unavailable) {
             return make_error(ErrorCode::unavailable,

@@ -49,7 +49,7 @@ enum class IndexState : std::uint8_t {
     not_checked,  // the active segment (its index lives in memory), or checking was off
     missing,
     rejected,   // fails validation; startup rebuilds it
-    disagrees,  // passes validation but points at the wrong batches
+    disagrees,  // passes validation but points at the wrong batches; startup rebuilds it
     valid,
 };
 

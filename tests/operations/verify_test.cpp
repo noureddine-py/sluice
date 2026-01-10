@@ -9,6 +9,7 @@
 #include "operations/fixture.hpp"
 #include "operations/log_reader.hpp"
 #include "record/batch_builder.hpp"
+#include "record/batch_format.hpp"
 #include "storage/offset_index.hpp"
 #include "storage/partition_log.hpp"
 #include "storage/segment.hpp"
@@ -86,8 +87,8 @@ TEST_F(VerifyTest, AHealthyDirectoryIsClean) {
     EXPECT_TRUE(report.catalog_usable);
     EXPECT_TRUE(report.snapshot_present);
     EXPECT_GT(report.metadata_log_start, 0U) << "the fixture compacted the metadata log";
-    EXPECT_EQ(report.topics, 3U);
-    ASSERT_EQ(report.partitions.size(), 4U);
+    EXPECT_EQ(report.topics, 4U);
+    ASSERT_EQ(report.partitions.size(), 5U);
     for (const PartitionSummary& p : report.partitions) {
         EXPECT_TRUE(p.recovers);
         EXPECT_EQ(p.records, p.log_end_offset - p.log_start_offset)
@@ -170,8 +171,54 @@ TEST_F(VerifyTest, ReportsARejectedIndexAndAnIndexThatMisdirectsReads) {
     EXPECT_EQ(r->path, fs::relative(rejected, root_).generic_string());
     const Finding* m = find(report, "disagrees with the log");
     ASSERT_NE(m, nullptr) << render_text(report);
-    EXPECT_EQ(m->severity, Severity::error);
+    EXPECT_EQ(m->severity, Severity::warning) << "startup rebuilds it";
+    EXPECT_THAT(m->message, HasSubstr("startup rebuilds it"));
     EXPECT_EQ(m->path, fs::relative(misdirecting, root_).generic_string());
+    EXPECT_TRUE(report.partitions.front().recovers);
+}
+
+TEST_F(VerifyTest, ChecksCompressedBatchesInFull) {
+    const fs::path zipped = test::partition_dir(root_, topic_id("zipped"), 0);
+    const fs::path first = test::segment_files(zipped).front();
+    // The fixture really wrote zstd batches.
+    const auto scan = scan_segment(fs_, first, test::segment_base(first), nullptr);
+    ASSERT_TRUE(scan.ok());
+    ASSERT_FALSE(scan->batch_starts.empty());
+    {
+        std::ifstream in(first, std::ios::binary);
+        std::string head(record::kBatchHeaderSize, '\0');
+        in.seekg(static_cast<std::streamoff>(scan->batch_starts.front().position));
+        in.read(head.data(), static_cast<std::streamsize>(head.size()));
+        const auto header = record::decode_batch_header(
+            as_bytes(head), record::BatchLimits::kMaxBatchBytesCap, ErrorCode::corrupt_data);
+        ASSERT_TRUE(header.ok());
+        EXPECT_EQ(header->compression(), record::Compression::zstd);
+    }
+    const VerifyReport clean = verify();
+    EXPECT_TRUE(clean.clean()) << render_text(clean);
+
+    flip_byte(first, scan->batch_starts.front().position + record::kBatchHeaderSize + 8);
+    const VerifyReport damaged = verify();
+    const Finding* f = find(damaged, "sealed segment is damaged");
+    ASSERT_NE(f, nullptr) << render_text(damaged);
+    EXPECT_EQ(f->path, fs::relative(first, root_).generic_string());
+}
+
+TEST_F(VerifyTest, ReadOnlyToolsShareTheLockAndKeepRivetdOut) {
+    auto shared = fs_.lock_shared(root_ / "LOCK");
+    ASSERT_TRUE(shared.ok()) << shared.error().to_string();
+    EXPECT_TRUE(verify().clean()) << "a second shared holder is admitted";
+    EXPECT_EQ(fs_.lock_exclusive(root_ / "LOCK").code(), ErrorCode::unavailable)
+        << "rivetd cannot start while a tool reads";
+}
+
+TEST_F(VerifyTest, ADirectoryNoServerHasOpenedHasNothingToLock) {
+    fs::remove(root_ / "LOCK");
+    const VerifyReport report = verify();
+    EXPECT_TRUE(report.clean()) << render_text(report);
+    EXPECT_FALSE(report.locked);
+    EXPECT_THAT(report.notes, ::testing::Contains(HasSubstr("LOCK does not exist")));
+    EXPECT_FALSE(fs::exists(root_ / "LOCK")) << "verify never creates LOCK";
 }
 
 TEST_F(VerifyTest, DetectsAMissingSegment) {

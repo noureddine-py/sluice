@@ -13,9 +13,9 @@ rivet-admin backup --verify /backups/rivet-2026-11-15
 systemctl start rivetd
 ```
 
-`backup` takes the data directory's `LOCK` for its whole run, so it refuses
-to start while `rivetd` holds it, and `rivetd` cannot start until the backup
-has finished. The destination must not exist; its parent must. The backup
+`backup` holds a shared lock on the data directory's `LOCK` for its whole
+run, so it refuses to start while `rivetd` holds it, and `rivetd` cannot start
+until the backup has finished. It writes nothing in the data directory. The destination must not exist; its parent must. The backup
 needs as much space as the recovered data, and takes as long as reading it
 twice (one pass checks it, one copies it).
 

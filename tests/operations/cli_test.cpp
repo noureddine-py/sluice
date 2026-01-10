@@ -141,7 +141,7 @@ TEST_F(AdminCliTest, BackupVerifyAndRestoreRoundTrip) {
     const std::string target = (tmp_ / "restored").string();
     CommandResult r = run_admin({"backup", data_, backup});
     ASSERT_EQ(r.exit_code, kOk) << r.err;
-    EXPECT_THAT(r.out, HasSubstr("3 topics, 4 partitions"));
+    EXPECT_THAT(r.out, HasSubstr("4 topics, 5 partitions"));
     EXPECT_EQ(run_admin({"backup", data_, backup}).exit_code, kCannotOperate)
         << "the destination exists";
 

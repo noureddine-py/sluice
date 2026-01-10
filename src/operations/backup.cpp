@@ -109,6 +109,7 @@ bool BackupCheck::ok() const noexcept {
 
 Result<BackupOutcome> backup_data_directory(io::FileSystem& fs, const fs::path& source,
                                             const fs::path& dest, const Clock& clock) {
+    // The shared lock keeps rivetd out for the whole copy.
     RIVET_ASSIGN_OR_RETURN(const auto lock, open_data_directory(fs, source, true));
     BackupOutcome out;
     std::vector<Finding> findings;
