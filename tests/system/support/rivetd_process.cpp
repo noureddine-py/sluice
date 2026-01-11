@@ -1,0 +1,350 @@
+#include "system/support/rivetd_process.hpp"
+
+#include <arpa/inet.h>
+#include <atomic>
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <netinet/in.h>
+#include <poll.h>
+#include <regex>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+
+#include <gtest/gtest.h>
+
+#include "support/temp_dir.hpp"
+
+namespace rivet::test {
+namespace {
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+std::atomic<int> g_instance{0};
+
+std::string slurp(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+int remaining_ms(Clock::time_point deadline) {
+    const auto left =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+    return left > 0 ? static_cast<int>(left) : 0;
+}
+
+ExitStatus decode(int status) {
+    if (WIFEXITED(status)) {
+        return {.exited = true, .code = WEXITSTATUS(status), .signal = 0};
+    }
+    return {.exited = false, .code = -1, .signal = WIFSIGNALED(status) ? WTERMSIG(status) : 0};
+}
+
+// fork + exec with stdout and stderr redirected to files. The child is
+// killed if the test process dies first.
+int spawn(const std::string& binary, const std::vector<std::string>& args, const fs::path& out,
+          const fs::path& err) {
+    std::vector<std::string> storage{binary};
+    storage.insert(storage.end(), args.begin(), args.end());
+    std::vector<char*> argv;
+    argv.reserve(storage.size() + 1);
+    for (std::string& a : storage) {
+        argv.push_back(a.data());
+    }
+    argv.push_back(nullptr);
+    const pid_t parent = ::getpid();
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        (void)::prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (::getppid() != parent) {
+            ::_exit(127);  // the parent died before prctl took effect
+        }
+        const int in_fd = ::open("/dev/null", O_RDONLY);
+        const int out_fd = ::open(out.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        const int err_fd = ::open(err.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (in_fd < 0 || out_fd < 0 || err_fd < 0 || ::dup2(in_fd, 0) < 0 || ::dup2(out_fd, 1) < 0
+            || ::dup2(err_fd, 2) < 0) {
+            ::_exit(127);
+        }
+        ::execv(argv[0], argv.data());
+        ::_exit(127);
+    }
+    return pid;
+}
+
+// Waits for `pid` to exit by `deadline`; reaps it.
+std::optional<ExitStatus> wait_for(int pid, int pidfd, Clock::time_point deadline) {
+    if (pidfd >= 0) {
+        pollfd p{.fd = pidfd, .events = POLLIN, .revents = 0};
+        for (;;) {
+            const int ready = ::poll(&p, 1, remaining_ms(deadline));
+            if (ready > 0) {
+                break;
+            }
+            if (ready == 0 || errno != EINTR) {
+                return std::nullopt;
+            }
+        }
+        int status = 0;
+        return ::waitpid(pid, &status, 0) == pid ? std::optional(decode(status)) : std::nullopt;
+    }
+    // No pidfd (very old kernel): poll waitpid.
+    for (;;) {
+        int status = 0;
+        if (::waitpid(pid, &status, WNOHANG) == pid) {
+            return decode(status);
+        }
+        if (Clock::now() >= deadline) {
+            return std::nullopt;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+// A file descriptor that becomes readable when `pid` exits; -1 if the kernel
+// has no pidfd_open (then waits fall back to polling waitpid).
+int open_pidfd(int pid) {
+    return static_cast<int>(::syscall(SYS_pidfd_open, pid, 0));
+}
+
+std::optional<std::uint16_t> listening_port(const std::string& log, std::string_view event) {
+    const std::regex line(std::format(R"(event={}\b[^\n]*\bport=(\d+))", event));
+    std::smatch m;
+    if (!std::regex_search(log, m, line)) {
+        return std::nullopt;
+    }
+    return static_cast<std::uint16_t>(std::stoul(m[1].str()));
+}
+
+}  // namespace
+
+std::string to_string(const ExitStatus& status) {
+    return status.exited ? std::format("exited with code {}", status.code)
+                         : std::format("killed by signal {}", status.signal);
+}
+
+void PrintTo(const ExitStatus& status, std::ostream* os) {
+    *os << to_string(status);
+}
+
+HttpResponse http_get(std::uint16_t port, const std::string& path,
+                      std::chrono::milliseconds timeout) {
+    const auto deadline = Clock::now() + timeout;
+    HttpResponse out;
+    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) {
+        return out;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API
+    const int rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+    pollfd p{.fd = fd, .events = POLLOUT, .revents = 0};
+    const auto close_and = [&](HttpResponse r) {
+        ::close(fd);
+        return r;
+    };
+    if (rc != 0 && (errno != EINPROGRESS || ::poll(&p, 1, remaining_ms(deadline)) != 1)) {
+        return close_and(out);
+    }
+    int so_error = 0;
+    socklen_t len = sizeof(so_error);
+    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &len) != 0 || so_error != 0) {
+        return close_and(out);
+    }
+    const std::string request = "GET " + path + " HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
+    if (::send(fd, request.data(), request.size(), MSG_NOSIGNAL)
+        != static_cast<ssize_t>(request.size())) {
+        return close_and(out);
+    }
+    std::string response;
+    char buf[4096];
+    for (;;) {
+        p = {.fd = fd, .events = POLLIN, .revents = 0};
+        if (::poll(&p, 1, remaining_ms(deadline)) != 1) {
+            return close_and(out);
+        }
+        const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
+            continue;
+        }
+        if (n <= 0) {
+            break;
+        }
+        response.append(buf, static_cast<std::size_t>(n));
+    }
+    std::smatch m;
+    static const std::regex status_line(R"(^HTTP/1\.[01] (\d{3}))");
+    if (std::regex_search(response, m, status_line)) {
+        out.status = std::stoi(m[1].str());
+        const auto body = response.find("\r\n\r\n");
+        out.body = body == std::string::npos ? std::string() : response.substr(body + 4);
+    }
+    return close_and(out);
+}
+
+RivetdProcess::RivetdProcess(const fs::path& workdir, const RivetdOptions& options) {
+    const int n = g_instance.fetch_add(1);
+    config_ = workdir / std::format("rivetd-{}.conf", n);
+    stderr_ = workdir / std::format("rivetd-{}.stderr", n);
+
+    std::map<std::string, std::map<std::string, std::string>> settings{
+        {"server",
+         {{"listen_address", "\"127.0.0.1\""},
+          {"port", "0"},
+          {"drain_timeout", "2s"},
+          {"handshake_timeout", "5s"}}},
+        {"storage",
+         {{"data_dir", "\"" + options.data_dir.string() + "\""},
+          {"create_data_dir", options.create_data_dir ? "true" : "false"},
+          {"storage_threads", "2"},
+          {"maintenance_interval", "200ms"}}},
+        {"metrics", {{"enabled", "true"}, {"listen_address", "\"127.0.0.1\""}, {"port", "0"}}},
+        {"log", {{"level", "info"}}},
+    };
+    for (const auto& [section, line] : options.extra) {
+        const auto eq = line.find('=');
+        const auto trim = [](std::string s) {
+            s.erase(0, s.find_first_not_of(' '));
+            s.erase(s.find_last_not_of(' ') + 1);
+            return s;
+        };
+        settings[section][trim(line.substr(0, eq))] = trim(line.substr(eq + 1));
+    }
+    std::string text;
+    for (const auto& [section, keys] : settings) {
+        text += std::format("[{}]\n", section);
+        for (const auto& [key, value] : keys) {
+            text += std::format("{} = {}\n", key, value);
+        }
+    }
+    std::ofstream(config_) << text;
+
+    pid_ = spawn(RIVETD_PATH, {"--config", config_.string()},
+                 workdir / std::format("rivetd-{}.stdout", n), stderr_);
+    if (pid_ < 0) {
+        ADD_FAILURE() << "fork failed";
+        return;
+    }
+    pidfd_ = open_pidfd(pid_);
+}
+
+RivetdProcess::~RivetdProcess() {
+    if (running()) {
+        ::kill(pid_, SIGKILL);
+        (void)reap(kProcessDeadline);
+    }
+    if (pidfd_ >= 0) {
+        ::close(pidfd_);
+    }
+}
+
+std::optional<ExitStatus> RivetdProcess::reap(std::chrono::milliseconds deadline) {
+    if (exit_ || pid_ <= 0) {
+        return exit_;
+    }
+    exit_ = wait_for(pid_, pidfd_, Clock::now() + deadline);
+    return exit_;
+}
+
+bool RivetdProcess::wait_listening(std::chrono::milliseconds deadline) {
+    const auto until = Clock::now() + deadline;
+    while (Clock::now() < until) {
+        const std::string log = stderr_text();
+        const auto server = listening_port(log, "server_listening");
+        const auto metrics = listening_port(log, "metrics_listening");
+        if (server && metrics) {
+            port_ = *server;
+            metrics_port_ = *metrics;
+            return true;
+        }
+        if (reap(std::chrono::milliseconds(0))) {
+            return false;  // it exited instead
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
+bool RivetdProcess::wait_ready(std::chrono::milliseconds deadline) {
+    const auto until = Clock::now() + deadline;
+    if (!wait_listening(deadline)) {
+        return false;
+    }
+    while (Clock::now() < until) {
+        if (http_get(metrics_port_, "/readyz", std::chrono::seconds(2)).status == 200) {
+            return true;
+        }
+        if (reap(std::chrono::milliseconds(0))) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
+std::optional<ExitStatus> RivetdProcess::stop(int signal, std::chrono::milliseconds deadline) {
+    if (!running()) {
+        return exit_;
+    }
+    ::kill(pid_, signal);
+    if (const auto status = reap(deadline)) {
+        return status;
+    }
+    ADD_FAILURE() << "rivetd did not exit within the deadline after signal " << signal << ": "
+                  << describe();
+    ::kill(pid_, SIGKILL);
+    (void)reap(kProcessDeadline);
+    return std::nullopt;
+}
+
+std::optional<ExitStatus> RivetdProcess::wait_exit(std::chrono::milliseconds deadline) {
+    return reap(deadline);
+}
+
+std::string RivetdProcess::stderr_text() const {
+    return slurp(stderr_);
+}
+
+std::string RivetdProcess::describe() const {
+    std::string log = stderr_text();
+    if (log.size() > 8192) {
+        log = "...\n" + log.substr(log.size() - 8192);
+    }
+    return std::format("rivetd pid {} ({}), stderr:\n{}", pid_,
+                       exit_ ? to_string(*exit_) : std::string("running"), log);
+}
+
+CommandOutput run_command(const std::string& binary, const std::vector<std::string>& args,
+                          std::chrono::milliseconds deadline) {
+    TempDir capture("rivet-system-cmd");
+    CommandOutput out;
+    const int pid = spawn(binary, args, capture / "stdout", capture / "stderr");
+    const int pidfd = pid > 0 ? open_pidfd(pid) : -1;
+    auto status = pid > 0 ? wait_for(pid, pidfd, Clock::now() + deadline) : std::nullopt;
+    if (!status && pid > 0) {
+        ADD_FAILURE() << binary << " did not finish within the deadline";
+        ::kill(pid, SIGKILL);
+        status = wait_for(pid, pidfd, Clock::now() + kProcessDeadline);
+    }
+    if (pidfd >= 0) {
+        ::close(pidfd);
+    }
+    out.status = status.value_or(ExitStatus{});
+    out.out = slurp(capture / "stdout");
+    out.err = slurp(capture / "stderr");
+    return out;
+}
+
+}  // namespace rivet::test
