@@ -57,10 +57,12 @@ their own timeout.
 | `integration` | labels `integration`, `recovery`, `e2e` (dev tree) |
 | `stress` | label `stress` (release tree) |
 
-Test labels: `unit`; `recovery` (fault and crash campaigns,
-[recovery-testing.md](recovery-testing.md)) and `operations` (rivet-admin,
-[../operations/rivet-admin.md](../operations/rivet-admin.md)), which every
-preset above runs;
+Test labels: `unit`; `integration` (an in-process server on a local port);
+`recovery` (fault and crash campaigns, [recovery-testing.md](recovery-testing.md));
+`operations` (rivet-admin, [../operations/rivet-admin.md](../operations/rivet-admin.md));
+`system` (the built `rivetd` and `rivet-admin` as child processes,
+[../engineering/acceptance.md](../engineering/acceptance.md)); every preset
+above runs all of these;
 `stress` (longer seeded campaigns, run nightly); `fuzz` (seed-corpus
 replay, present only when `RIVET_BUILD_FUZZERS=ON`).
 
