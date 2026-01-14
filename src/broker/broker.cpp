@@ -4,6 +4,7 @@
 #include <format>
 #include <future>
 
+#include <asio/bind_cancellation_slot.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/redirect_error.hpp>
 #include <asio/this_coro.hpp>
@@ -23,9 +24,16 @@ asio::awaitable<std::invoke_result_t<F&>> run_blocking(F f) {
     co_return f();
 }
 
+// Blocking work cannot be interrupted, so the caller's cancellation is not
+// forwarded to it: emitting it from the caller's executor while the pool
+// thread reads the cancellation state would be a data race (TSan found one at
+// shutdown). The caller still records the cancellation and checks for it once
+// the work completes.
 template <typename F>
 asio::awaitable<std::invoke_result_t<F&>> on_pool(asio::thread_pool& pool, F f) {
-    co_return co_await asio::co_spawn(pool, run_blocking(std::move(f)), asio::use_awaitable);
+    co_return co_await asio::co_spawn(
+        pool, run_blocking(std::move(f)),
+        asio::bind_cancellation_slot(asio::cancellation_slot(), asio::use_awaitable));
 }
 
 constexpr std::size_t kMaxCommitEntries = 10'000;
