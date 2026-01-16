@@ -105,9 +105,9 @@ TEST_F(PartitionWorkerTest, FailedSyncNeverAcknowledges) {
     close(w, ErrorCode::unavailable);
 }
 
-TEST_F(PartitionWorkerTest, OsBufferedAcknowledgesWrittenAndSyncsInBackground) {
+TEST_F(PartitionWorkerTest, OsBufferedAcknowledgesWithoutWaitingForASync) {
     config_.durability = storage::Durability::os_buffered;
-    options_.os_buffered_sync_interval = 20ms;
+    options_.os_buffered_sync_interval = std::chrono::hours(1);  // no background sync here
     auto w = make_worker();
     w->start();
     const std::uint64_t syncs_before = fs_.count(test::FsOp::sync_data);
@@ -115,6 +115,16 @@ TEST_F(PartitionWorkerTest, OsBufferedAcknowledgesWrittenAndSyncsInBackground) {
     ASSERT_TRUE(ack.ok());
     EXPECT_EQ(ack->level, AckLevel::written);
     EXPECT_EQ(fs_.count(test::FsOp::sync_data), syncs_before) << "ack did not wait for a sync";
+    close(w, ErrorCode::unavailable);
+}
+
+TEST_F(PartitionWorkerTest, OsBufferedDataIsSyncedInTheBackground) {
+    config_.durability = storage::Durability::os_buffered;
+    options_.os_buffered_sync_interval = 20ms;
+    auto w = make_worker();
+    w->start();
+    const std::uint64_t syncs_before = fs_.count(test::FsOp::sync_data);
+    ASSERT_TRUE(run(append(w, 2)).ok());
     // The background loop bounds the loss window.
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (fs_.count(test::FsOp::sync_data) == syncs_before
