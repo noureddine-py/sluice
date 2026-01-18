@@ -145,8 +145,9 @@ class Segment {
     [[nodiscard]] Result<SegmentRead> read(std::uint64_t offset, std::uint32_t max_bytes,
                                            std::uint64_t end_position) const;
 
-    // Base offset of the first batch below `end_position` whose largest
-    // timestamp is >= `timestamp_ms`, or nullopt if there is none.
+    // Offset of the first record below `end_position` whose timestamp is
+    // >= `timestamp_ms`, or nullopt if there is none. Record timestamps need
+    // not be monotonic; "first" is in offset order.
     [[nodiscard]] Result<std::optional<std::uint64_t>> offset_for_timestamp(
         std::int64_t timestamp_ms, std::uint64_t end_position) const;
 

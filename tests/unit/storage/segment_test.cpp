@@ -150,10 +150,11 @@ TEST_F(SegmentTest, OffsetForTimestamp) {
     fill(*seg, 10, 3);  // batch i has max timestamp 1000 + 10i + 2
     const std::uint64_t end = seg->size_bytes();
     EXPECT_EQ(seg->offset_for_timestamp(0, end).value(), 0U);
-    EXPECT_EQ(seg->offset_for_timestamp(1002, end).value(), 0U);
+    EXPECT_EQ(seg->offset_for_timestamp(1002, end).value(), 2U) << "the record, not its batch";
     EXPECT_EQ(seg->offset_for_timestamp(1003, end).value(), 3U);
     EXPECT_EQ(seg->offset_for_timestamp(1050, end).value(), 15U);
-    EXPECT_EQ(seg->offset_for_timestamp(1092, end).value(), 27U);
+    EXPECT_EQ(seg->offset_for_timestamp(1091, end).value(), 28U) << "record granularity";
+    EXPECT_EQ(seg->offset_for_timestamp(1092, end).value(), 29U);
     EXPECT_FALSE(seg->offset_for_timestamp(1093, end).value().has_value());
 }
 

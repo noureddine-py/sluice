@@ -165,12 +165,12 @@ TEST_F(ClientTest, PublishesAndFetchesRecordsWithAllTheirFields) {
     ASSERT_TRUE(latest.ok());
     EXPECT_EQ(latest->offset, std::optional<std::uint64_t>(5));
     EXPECT_EQ(latest->high_watermark, 5U);
-    // Timestamp lookups resolve to a batch: the first batch above holds
-    // records stamped 1000 to 3000.
+    // Timestamp lookups resolve to a record: the first batch above holds
+    // records stamped 1000 to 3000, and 1500 is first reached by offset 1.
     const Result<PartitionOffsets> at =
         client.list_offsets("events", 0, OffsetQuery::at_timestamp(1'500));
     ASSERT_TRUE(at.ok());
-    EXPECT_EQ(at->offset, std::optional<std::uint64_t>(0));
+    EXPECT_EQ(at->offset, std::optional<std::uint64_t>(1));
     ASSERT_TRUE(client.create_topic("stamped", 1).ok());
     for (const std::int64_t ts : {1'000, 2'000, 3'000}) {
         const std::vector<Record> one = {

@@ -641,7 +641,26 @@ Result<std::optional<std::uint64_t>> Segment::offset_for_timestamp(
         RIVET_ASSIGN_OR_RETURN(const BatchHeader h,
                                record::decode_batch_header(head, kScanBatchLimit, kCorrupt));
         if (h.max_timestamp_ms >= timestamp_ms) {
-            return std::optional<std::uint64_t>(h.base_offset);
+            // Every record before this batch is older. Within it, timestamps
+            // need not be ordered, so the answer is the first record (in
+            // offset order) whose timestamp reaches the target.
+            Bytes batch(h.batch_length);
+            RIVET_TRY(io::read_exact(*file_, position, batch, kCorrupt));
+            RIVET_TRY(record::verify_batch_checksum(batch, h, kCorrupt));
+            record::RecordIterator records(batch, h, kCorrupt);
+            for (;;) {
+                RIVET_ASSIGN_OR_RETURN(auto rec, records.next());
+                if (!rec) {
+                    break;
+                }
+                if (rec->timestamp_ms >= timestamp_ms) {
+                    return std::optional<std::uint64_t>(rec->offset);
+                }
+            }
+            return make_error(kCorrupt,
+                              "{}: batch at position {} claims max timestamp {} that "
+                              "no record has",
+                              log_path().string(), position, h.max_timestamp_ms);
         }
         position += h.batch_length;
     }

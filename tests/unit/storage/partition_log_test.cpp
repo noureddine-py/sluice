@@ -392,8 +392,8 @@ TEST_F(PartitionLogTest, OffsetForTimestampAcrossSegments) {
     const std::int64_t t0 = clock_.wall_time_ms() - 30'000;
     EXPECT_EQ(log->offset_for_timestamp(0).value(), 0U);
     EXPECT_EQ(log->offset_for_timestamp(t0 + 15'000).value(), 150U);
-    EXPECT_EQ(log->offset_for_timestamp(t0 + 15'005).value(), 150U) << "batch granularity";
-    EXPECT_EQ(log->offset_for_timestamp(t0 + 29'009).value(), 290U);
+    EXPECT_EQ(log->offset_for_timestamp(t0 + 15'005).value(), 155U) << "record granularity";
+    EXPECT_EQ(log->offset_for_timestamp(t0 + 29'009).value(), 299U);
     EXPECT_FALSE(log->offset_for_timestamp(t0 + 29'010).value().has_value());
 }
 

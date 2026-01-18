@@ -180,11 +180,9 @@ class OffsetQuery {
     [[nodiscard]] static OffsetQuery earliest() noexcept { return OffsetQuery(Kind::earliest, 0); }
     // The high watermark.
     [[nodiscard]] static OffsetQuery latest() noexcept { return OffsetQuery(Kind::latest, 0); }
-    // The first offset holding a record timestamped at or after
-    // `timestamp_ms`. rivetd answers at batch granularity: the result is the
-    // base offset of the first batch that has such a record, so reading from
-    // it returns every matching record, possibly after older ones that share
-    // its batch.
+    // The first offset (in offset order) holding a record timestamped at or
+    // after `timestamp_ms`. Record timestamps are producer-supplied and need
+    // not be monotonic, so records after the result may be older.
     [[nodiscard]] static OffsetQuery at_timestamp(std::int64_t timestamp_ms) noexcept {
         return OffsetQuery(Kind::timestamp, timestamp_ms);
     }

@@ -162,7 +162,7 @@ class PartitionLog {
     // empty data if it equals the HWM.
     [[nodiscard]] Result<FetchResult> read(std::uint64_t offset, std::uint32_t max_bytes) const;
 
-    // First visible offset whose batch has a timestamp >= `timestamp_ms`, or
+    // First visible offset whose record timestamp is >= `timestamp_ms`, or
     // nullopt if every visible record is older.
     [[nodiscard]] Result<std::optional<std::uint64_t>> offset_for_timestamp(
         std::int64_t timestamp_ms) const;
