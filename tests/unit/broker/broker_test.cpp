@@ -135,10 +135,10 @@ TEST_F(BrokerTest, PublishValidation) {
     create("strict", 1, small);
     Bytes corrupt = make_numbered_batch(0, 3);
     corrupt.back() ^= std::byte{1};
-    EXPECT_EQ(run(broker_->publish("strict", 0, corrupt)).code(), ErrorCode::corrupt_data);
+    EXPECT_EQ(run(broker_->publish("strict", 0, corrupt)).code(), ErrorCode::protocol_error);
     EXPECT_EQ(publish("strict", 0, 500).code(), ErrorCode::record_too_large)
         << "the topic's max_batch_bytes applies";
-    EXPECT_EQ(run(broker_->publish("strict", 0, Bytes(10))).code(), ErrorCode::corrupt_data);
+    EXPECT_EQ(run(broker_->publish("strict", 0, Bytes(10))).code(), ErrorCode::protocol_error);
     EXPECT_EQ(publish("strict", 3, 1).code(), ErrorCode::unknown_partition);
     EXPECT_EQ(fetch("strict", 0, 0)->high_watermark, 0U) << "nothing was appended";
 }
@@ -355,7 +355,7 @@ TEST_F(BrokerTest, RejectedPublishDoesNotBlockLaterOnes) {
     }
     io.run();
     EXPECT_EQ(codes[0], ErrorCode::ok);
-    EXPECT_EQ(codes[1], ErrorCode::corrupt_data);
+    EXPECT_EQ(codes[1], ErrorCode::protocol_error);
     EXPECT_EQ(codes[2], ErrorCode::ok) << "the released turn is skipped";
     EXPECT_EQ(fetch("ordered", 0, 0)->high_watermark, 2U);
 }

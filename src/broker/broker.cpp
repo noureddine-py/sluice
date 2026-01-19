@@ -336,7 +336,10 @@ asio::awaitable<Result<AppendAck>> Broker::publish(std::string topic, std::uint3
     // runs on the pool rather than the session's network thread.
     RIVET_ASSIGN_OR_CO_RETURN(
         const record::BatchHeader header, co_await on_pool(pool_, [&batch, &limits] {
-            return record::validate_batch(batch, limits, ErrorCode::corrupt_data);
+            // protocol_error, not corrupt_data: the bytes came from a client,
+            // and wire-protocol.md section 12.3 reports a batch that fails
+            // validation as a protocol error on that request alone.
+            return record::validate_batch(batch, limits, ErrorCode::protocol_error);
         }));
     const std::uint64_t turn = *guard.turn;
     guard.turn.reset();
