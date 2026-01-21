@@ -1,6 +1,11 @@
 // rivetd: the Rivet server.
 //
-//   rivetd --config FILE            run until SIGINT/SIGTERM
+//   rivetd --config FILE [--ready-file PATH]
+//                                   run until SIGINT/SIGTERM; with --ready-file,
+//                                   once both listeners are bound write
+//                                   "port=N\nmetrics_port=M\npid=P\n" to PATH
+//                                   atomically, so supervisors and tests need
+//                                   not parse the log
 //   rivetd --check-config FILE      validate a configuration and exit
 //   rivetd --print-config-reference print the option reference (Markdown)
 //
@@ -8,9 +13,11 @@
 // failure (for example the data directory is locked or damaged).
 
 #include <cstdio>
+#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 
 #include "config/settings.hpp"
 #include "daemon/daemon.hpp"
@@ -25,7 +32,7 @@ constexpr int kExitStartup = 4;
 
 void usage(std::FILE* out) {
     (void)std::fputs(
-        "usage: rivetd --config FILE\n"
+        "usage: rivetd --config FILE [--ready-file PATH]\n"
         "       rivetd --check-config FILE\n"
         "       rivetd --print-config-reference\n"
         "       rivetd --version\n",
@@ -66,7 +73,9 @@ int main(int argc, char** argv) {
         (void)std::fwrite(ref.data(), 1, ref.size(), stdout);
         return 0;
     }
-    if (argc != 3 || (cmd != "--config" && cmd != "--check-config")) {
+    const bool with_ready_file =
+        argc == 5 && cmd == "--config" && std::string_view(argv[3]) == "--ready-file";
+    if ((argc != 3 && !with_ready_file) || (cmd != "--config" && cmd != "--check-config")) {
         usage(stderr);
         return kExitUsage;
     }
@@ -86,6 +95,19 @@ int main(int argc, char** argv) {
     }
     rivet::obs::log_info("rivetd_started",
                          {{"version", RIVET_VERSION}, {"data_dir", settings->data_dir}});
+    if (with_ready_file) {
+        const std::string ready =
+            std::format("port={}\nmetrics_port={}\npid={}\n", (*daemon)->port(),
+                        (*daemon)->metrics_port(), ::getpid());
+        if (auto written = rivet::io::write_file_atomically(rivet::io::posix_file_system(), argv[4],
+                                                            rivet::as_bytes(ready));
+            !written.ok()) {
+            (void)std::fprintf(stderr, "rivetd: cannot write ready file: %s\n",
+                               written.error().to_string().c_str());
+            (*daemon)->stop();
+            return kExitStartup;
+        }
+    }
     (*daemon)->run_until_signal();
     return 0;
 }
