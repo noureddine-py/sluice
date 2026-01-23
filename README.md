@@ -28,7 +28,7 @@ full contract, including what is *not* guaranteed, is in
 
 ## Building
 
-Linux, GCC 13 or Clang 18, CMake 3.25+, Ninja. Dependencies (Asio,
+Linux, GCC 13 or Clang 18, CMake 3.28+, Ninja. Dependencies (Asio,
 GoogleTest) are fetched at pinned versions.
 
 ```sh

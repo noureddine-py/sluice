@@ -35,6 +35,10 @@ FetchContent_Declare(zstd
   URL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
   URL_HASH SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
   SOURCE_SUBDIR build/cmake
+  # Linked statically into Rivet's own targets only; EXCLUDE_FROM_ALL keeps
+  # zstd's install rules (library, headers, CMake package, pkg-config file)
+  # out of `cmake --install`.
+  EXCLUDE_FROM_ALL
   DOWNLOAD_EXTRACT_TIMESTAMP ON)
 set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)

@@ -13,7 +13,7 @@ against the upstream release before use.
 | GoogleTest / GoogleMock | 1.17.0 | Unit, integration and concurrency tests | BSD-3-Clause | FetchContent, `https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz`, SHA-256 `65fab701…b27c` | Tests only |
 
 Development tools (not linked): clang-format and clang-tidy 18.1.8, gcovr 8.8,
-cloc 2.12, CMake ≥ 3.25, Ninja. CI installs them at the exact versions in
+cloc 2.12, CMake ≥ 3.28, Ninja. CI installs them at the exact versions in
 `.github/workflows/ci.yml`.
 
 ## Why these, and not something smaller

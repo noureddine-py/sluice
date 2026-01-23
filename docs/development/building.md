@@ -1,6 +1,6 @@
 # Building and testing
 
-Rivet builds on Linux with GCC 13 or Clang 18, CMake 3.25 or newer, and
+Rivet builds on Linux with GCC 13 or Clang 18, CMake 3.28 or newer, and
 Ninja. Every configuration is a CMake preset (`CMakePresets.json`); every
 build tree lands in `build/<preset>/`.
 
