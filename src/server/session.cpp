@@ -31,8 +31,6 @@ constexpr std::size_t kMaxFramesPerWrite = 64;
 // the peer has not read yet.
 constexpr std::chrono::milliseconds kCloseLinger{1000};
 constexpr unsigned kMaxAuthenticationFailures = 5;
-// How often a closing session repeats the cancellation of its long polls.
-constexpr std::chrono::milliseconds kCancelRetry{10};
 
 std::string describe(const std::exception_ptr& error) {
     try {
@@ -70,7 +68,6 @@ Session::Session(Passkey, std::unique_ptr<Transport> transport, SessionEnvironme
       changed_(executor_),
       watchdog_timer_(executor_),
       close_timer_(executor_),
-      cancel_timer_(executor_),
       accepted_at_(SteadyClock::now()),
       last_activity_(accepted_at_),
       principal_(anonymous_principal()) {}
@@ -356,12 +353,6 @@ void Session::on_authenticate(const protocol::Frame& frame) {
 
 void Session::start_request(protocol::Frame frame, Request request) {
     const std::uint64_t id = frame.header.correlation_id;
-    std::optional<PublishTicket> ticket;
-    if (const auto* publish = std::get_if<protocol::PublishRequest>(&request)) {
-        PartitionKey key{publish->topic, publish->partition};
-        PublishOrder& order = publish_order_[key];
-        ticket = PublishTicket{.key = std::move(key), .ticket = order.next_ticket++};
-    }
     auto cancel = std::make_unique<asio::cancellation_signal>();
     const asio::cancellation_slot slot = cancel->slot();
     in_flight_.emplace(id, InFlight{.type = frame.header.type, .cancel = std::move(cancel)});
@@ -369,8 +360,7 @@ void Session::start_request(protocol::Frame frame, Request request) {
     auto self = shared_from_this();
     // Moving the payload keeps its buffer, so the request's views stay valid.
     asio::co_spawn(executor_,
-                   run_request(self, frame.header, std::move(frame.payload), std::move(request),
-                               std::move(ticket)),
+                   run_request(self, frame.header, std::move(frame.payload), std::move(request)),
                    asio::bind_cancellation_slot(slot, [self, id](const std::exception_ptr& error) {
                        self->request_finished(id, error);
                    }));
@@ -378,42 +368,13 @@ void Session::start_request(protocol::Frame frame, Request request) {
 
 asio::awaitable<void> Session::run_request([[maybe_unused]] std::shared_ptr<Session> self,
                                            protocol::FrameHeader header, Bytes payload,
-                                           Request request, std::optional<PublishTicket> ticket) {
-    // Hands the partition's turn to the next publish however this one ends.
-    class TurnGuard {
-      public:
-        TurnGuard(Session& session, const std::optional<PublishTicket>& ticket)
-            : session_(session), ticket_(ticket) {}
-        TurnGuard(const TurnGuard&) = delete;
-        TurnGuard& operator=(const TurnGuard&) = delete;
-        ~TurnGuard() {
-            if (!ticket_) {
-                return;
-            }
-            PublishOrder& order = session_.publish_order_[ticket_->key];
-            if (++order.serving == order.next_ticket) {
-                session_.publish_order_.erase(ticket_->key);
-            }
-            session_.changed_.notify_all();
-        }
-
-      private:
-        Session& session_;
-        const std::optional<PublishTicket>& ticket_;
-    };
-    if (ticket) {
-        while (publish_order_[ticket->key].serving != ticket->ticket) {
-            co_await changed_.wait();
-        }
-    }
-    const TurnGuard turn(*this, ticket);
+                                           Request request) {
     if (phase_ == Phase::closed) {
         co_return;  // nobody is left to answer; the request was not applied
     }
-
-    // Cancellation must reach the broker as a result, never as an exception:
-    // with Asio's default, the next co_await after a cancellation throws,
-    // and an exception unwinding through Broker::fetch skips its cleanup.
+    // A closing session's cancellation must surface as a result, never as an
+    // exception: with Asio's default, the first co_await after a cancellation
+    // throws, which would turn an ordinary close into an internal error.
     co_await asio::this_coro::throw_if_cancelled(false);
     const RequestContext context{.principal = principal_,
                                  .client_max_payload = client_max_payload_};
@@ -555,41 +516,12 @@ void Session::close_now() {
     changed_.notify_all();
 }
 
-bool Session::signal_long_polls() {
-    bool any = false;
+void Session::cancel_long_polls() {
     for (auto& [id, request] : in_flight_) {
         if (request.type == MessageType::fetch) {
             request.cancel->emit(asio::cancellation_type::terminal);
-            any = true;
         }
     }
-    return any;
-}
-
-void Session::cancel_long_polls() {
-    if (!signal_long_polls() || cancelling_) {
-        return;
-    }
-    cancelling_ = true;
-    auto self = shared_from_this();
-    asio::co_spawn(executor_, keep_cancelling(self), [self](const std::exception_ptr& error) {
-        if (error) {
-            obs::log_error("session_exception",
-                           {{"peer", self->transport_->peer()}, {"what", describe(error)}});
-        }
-    });
-}
-
-asio::awaitable<void> Session::keep_cancelling([[maybe_unused]] std::shared_ptr<Session> self) {
-    // A fetch notices cancellation only while it waits for data, so one that
-    // was reading from storage when it was cancelled is told again until it
-    // has finished.
-    do {
-        cancel_timer_.expires_after(kCancelRetry);
-        asio::error_code ignored;
-        co_await cancel_timer_.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
-    } while (signal_long_polls());
-    cancelling_ = false;
 }
 
 }  // namespace rivet::server

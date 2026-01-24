@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,7 @@
 
 #include "integration/support/server_fixture.hpp"
 #include "protocol/auth_messages.hpp"
+#include "protocol/envelope.hpp"
 #include "protocol/group_messages.hpp"
 #include "protocol/status_messages.hpp"
 #include "support/batches.hpp"
@@ -100,28 +102,39 @@ TEST_F(ServerTest, PublishAndFetchCarryBinaryPayloadsIntact) {
     EXPECT_EQ(values_in(fetched->batches), values);
 }
 
-TEST_F(ServerTest, PipelinedPublishesToOnePartitionAreAppendedInOrder) {
+TEST_F(ServerTest, PipelinedPublishesToOnePartitionGetAscendingOffsetsInSendOrder) {
     create_topic("ordered");
     std::unique_ptr<TestClient> client = open_session();
     ASSERT_TRUE(client);
-    constexpr int kPublishes = 24;
+    // More publishes than the in-flight limit, of uneven size so that their
+    // validation takes uneven time, all sent before any response is read.
+    constexpr std::uint64_t kPublishes = 100;
     std::vector<std::string> expected;
-    for (int i = 0; i < kPublishes; ++i) {
-        expected.push_back("v" + std::to_string(i));
+    for (std::uint64_t i = 0; i < kPublishes; ++i) {
+        expected.push_back(std::to_string(i) + std::string((i * 7919) % 50'000, 'p'));
         const Bytes batch = make_batch(0, {expected.back()});
         ASSERT_TRUE(
             client
                 ->send(protocol::PublishRequest{.topic = "ordered", .partition = 0, .batch = batch},
-                       static_cast<std::uint64_t>(i + 1))
+                       i + 1)
                 .ok());
     }
-    for (int i = 0; i < kPublishes; ++i) {
+    std::map<std::uint64_t, std::uint64_t> base_offset_of;  // correlation id -> base offset
+    for (std::uint64_t i = 0; i < kPublishes; ++i) {
         const auto frame = client->read_frame();
         ASSERT_TRUE(frame.ok()) << frame.error().to_string();
-        EXPECT_TRUE(status_of(*frame).ok());
+        const auto envelope = protocol::decode_response_envelope(frame->payload);
+        ASSERT_TRUE(envelope.ok() && envelope->status.ok());
+        const auto ack = protocol::PublishResponse::decode(envelope->body);
+        ASSERT_TRUE(ack.ok());
+        base_offset_of[frame->header.correlation_id] = ack->base_offset;
+    }
+    ASSERT_EQ(base_offset_of.size(), kPublishes);
+    for (const auto& [id, offset] : base_offset_of) {
+        EXPECT_EQ(offset, id - 1) << "publish " << id;
     }
     const auto fetched =
-        client->fetch({.topic = "ordered", .partition = 0, .offset = 0, .max_bytes = 1U << 20U});
+        client->fetch({.topic = "ordered", .partition = 0, .offset = 0, .max_bytes = 8U << 20U});
     ASSERT_TRUE(fetched.ok());
     EXPECT_EQ(values_in(fetched->batches), expected);
 }

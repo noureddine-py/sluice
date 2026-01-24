@@ -32,7 +32,6 @@
 #include <deque>
 #include <exception>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -129,19 +128,6 @@ class Session : public std::enable_shared_from_this<Session> {
         bool cancel_long_polls = true;
     };
 
-    // Publishes to one partition run one at a time in arrival order, which
-    // the delivery contract promises per connection (delivery.md §2): the
-    // broker does not order concurrent publishes by when they were issued.
-    using PartitionKey = std::pair<std::string, std::uint32_t>;
-    struct PublishOrder {
-        std::uint64_t next_ticket = 0;
-        std::uint64_t serving = 0;
-    };
-    struct PublishTicket {
-        PartitionKey key;
-        std::uint64_t ticket = 0;
-    };
-
     // Each coroutine takes `self` only to keep the session alive while it runs.
     [[nodiscard]] asio::awaitable<void> read_loop(std::shared_ptr<Session> self);
     [[nodiscard]] asio::awaitable<void> write_loop(std::shared_ptr<Session> self);
@@ -150,8 +136,7 @@ class Session : public std::enable_shared_from_this<Session> {
                                                         CloseRequest request);
     [[nodiscard]] asio::awaitable<void> run_request(std::shared_ptr<Session> self,
                                                     protocol::FrameHeader header, Bytes payload,
-                                                    Request request,
-                                                    std::optional<PublishTicket> ticket);
+                                                    Request request);
 
     void on_frame(protocol::Frame frame);
     void on_hello(const protocol::Frame& frame);
@@ -171,12 +156,8 @@ class Session : public std::enable_shared_from_this<Session> {
     void fail(Error error);
     void abort(std::string_view reason);
     void close_now();
-    // Ends every long-poll fetch in flight, repeating the cancellation until
-    // they have all finished.
+    // Ends every long-poll fetch in flight early.
     void cancel_long_polls();
-    // Emits cancellation to the fetches in flight; false if there are none.
-    bool signal_long_polls();
-    [[nodiscard]] asio::awaitable<void> keep_cancelling(std::shared_ptr<Session> self);
 
     SessionEnvironment& env_;
     std::unique_ptr<Transport> transport_;
@@ -189,8 +170,6 @@ class Session : public std::enable_shared_from_this<Session> {
     Signal changed_;  // notified on every change a coroutine may be waiting for
     asio::steady_timer watchdog_timer_;
     asio::steady_timer close_timer_;
-    asio::steady_timer cancel_timer_;
-    bool cancelling_ = false;
     MonoTime accepted_at_;
     MonoTime last_activity_;
     bool peer_closed_ = false;
@@ -201,7 +180,6 @@ class Session : public std::enable_shared_from_this<Session> {
     Principal principal_;
 
     std::unordered_map<std::uint64_t, InFlight> in_flight_;
-    std::map<PartitionKey, PublishOrder> publish_order_;
     std::deque<Outgoing> outbound_;
     std::size_t outbound_bytes_ = 0;  // queued plus being written
 };
