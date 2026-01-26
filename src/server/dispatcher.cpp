@@ -70,6 +70,9 @@ std::string_view resource_of(const protocol::FetchRequest& r) {
 std::string_view resource_of(const protocol::ListOffsetsRequest& r) {
     return r.topic;
 }
+std::string_view resource_of(const protocol::InitProducerRequest& /*r*/) {
+    return {};
+}
 std::string_view resource_of(const protocol::JoinGroupRequest& r) {
     return r.group;
 }
@@ -138,6 +141,7 @@ bool Dispatcher::serves(MessageType type) noexcept {
         case MessageType::publish:
         case MessageType::fetch:
         case MessageType::list_offsets:
+        case MessageType::init_producer:
         case MessageType::join_group:
         case MessageType::heartbeat:
         case MessageType::commit_offsets:
@@ -169,6 +173,8 @@ Result<Request> Dispatcher::decode(MessageType type, ByteSpan body) {
             return decode_as<protocol::FetchRequest>(body);
         case MessageType::list_offsets:
             return decode_as<protocol::ListOffsetsRequest>(body);
+        case MessageType::init_producer:
+            return decode_as<protocol::InitProducerRequest>(body);
         case MessageType::join_group:
             return decode_as<protocol::JoinGroupRequest>(body);
         case MessageType::heartbeat:
@@ -299,6 +305,13 @@ asio::awaitable<Result<protocol::ListOffsetsResponse>> Dispatcher::handle(
     co_return protocol::ListOffsetsResponse{.offset = result.offset,
                                             .log_start_offset = result.log_start_offset,
                                             .high_watermark = result.high_watermark};
+}
+
+asio::awaitable<Result<protocol::InitProducerResponse>> Dispatcher::handle(
+    protocol::InitProducerRequest& /*r*/, Bytes& /*payload*/, const RequestContext& /*context*/) {
+    const broker::ProducerIdentity identity = broker_.init_producer();
+    co_return protocol::InitProducerResponse{.producer_id = identity.producer_id,
+                                             .producer_epoch = identity.producer_epoch};
 }
 
 asio::awaitable<Result<protocol::JoinGroupResponse>> Dispatcher::handle(

@@ -13,7 +13,9 @@
 #include "protocol/auth_messages.hpp"
 #include "protocol/envelope.hpp"
 #include "protocol/group_messages.hpp"
+#include "protocol/producer_messages.hpp"
 #include "protocol/status_messages.hpp"
+#include "record/batch_builder.hpp"
 #include "support/batches.hpp"
 
 namespace rivet::test {
@@ -137,6 +139,45 @@ TEST_F(ServerTest, PipelinedPublishesToOnePartitionGetAscendingOffsetsInSendOrde
         client->fetch({.topic = "ordered", .partition = 0, .offset = 0, .max_bytes = 8U << 20U});
     ASSERT_TRUE(fetched.ok());
     EXPECT_EQ(values_in(fetched->batches), expected);
+}
+
+TEST_F(ServerTest, ADeduplicatingProducerIsAppendedOnceWhateverItRetries) {
+    create_topic("payments");
+    std::unique_ptr<TestClient> client = open_session();
+    ASSERT_TRUE(client);
+    const auto producer = client->call(protocol::InitProducerRequest{});
+    ASSERT_TRUE(producer.ok()) << producer.error().to_string();
+    EXPECT_NE(producer->producer_id, 0U);
+    EXPECT_NE(client->call(protocol::InitProducerRequest{})->producer_id, producer->producer_id);
+
+    const auto batch_with_sequence = [&](std::uint32_t sequence, const std::string& value) {
+        record::BatchBuilder builder(record::BatchLimits{});
+        EXPECT_TRUE(builder.add({.value = as_bytes(value)}).ok());
+        return builder.finish(0, record::ProducerInfo{.producer_id = producer->producer_id,
+                                                      .producer_epoch = producer->producer_epoch,
+                                                      .base_sequence = sequence});
+    };
+    const Bytes first = batch_with_sequence(0, "charge-1");
+    const auto original =
+        client->call(protocol::PublishRequest{.topic = "payments", .partition = 0, .batch = first});
+    ASSERT_TRUE(original.ok()) << original.error().to_string();
+    // A retry of the same batch, as after an outcome_unknown, is acknowledged
+    // with the original offsets and not appended again.
+    const auto retry =
+        client->call(protocol::PublishRequest{.topic = "payments", .partition = 0, .batch = first});
+    ASSERT_TRUE(retry.ok()) << retry.error().to_string();
+    EXPECT_EQ(retry->base_offset, original->base_offset);
+
+    const Bytes second = batch_with_sequence(1, "charge-2");
+    const auto next = client->call(
+        protocol::PublishRequest{.topic = "payments", .partition = 0, .batch = second});
+    ASSERT_TRUE(next.ok());
+    EXPECT_EQ(next->base_offset, original->base_offset + 1);
+
+    const auto fetched =
+        client->fetch({.topic = "payments", .partition = 0, .offset = 0, .max_bytes = 1U << 20U});
+    ASSERT_TRUE(fetched.ok());
+    EXPECT_EQ(values_in(fetched->batches), (std::vector<std::string>{"charge-1", "charge-2"}));
 }
 
 TEST_F(ServerTest, ResponsesArriveInCompletionOrderAndALongPollWakesOnPublish) {

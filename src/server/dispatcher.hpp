@@ -25,6 +25,7 @@
 #include "protocol/frame.hpp"
 #include "protocol/group_messages.hpp"
 #include "protocol/partition_messages.hpp"
+#include "protocol/producer_messages.hpp"
 #include "protocol/status_messages.hpp"
 #include "protocol/topic_messages.hpp"
 #include "server/access_control.hpp"
@@ -34,13 +35,13 @@ namespace rivet::server {
 
 inline constexpr std::string_view kServerVersion = "rivetd 0.1.0";
 
-using Request =
-    std::variant<protocol::CreateTopicRequest, protocol::DeleteTopicRequest,
-                 protocol::DescribeTopicRequest, protocol::ListTopicsRequest,
-                 protocol::PublishRequest, protocol::FetchRequest, protocol::ListOffsetsRequest,
-                 protocol::JoinGroupRequest, protocol::HeartbeatRequest,
-                 protocol::CommitOffsetsRequest, protocol::FetchCommittedOffsetsRequest,
-                 protocol::LeaveGroupRequest, protocol::ServerStatusRequest>;
+using Request = std::variant<protocol::CreateTopicRequest, protocol::DeleteTopicRequest,
+                             protocol::DescribeTopicRequest, protocol::ListTopicsRequest,
+                             protocol::PublishRequest, protocol::FetchRequest,
+                             protocol::ListOffsetsRequest, protocol::InitProducerRequest,
+                             protocol::JoinGroupRequest, protocol::HeartbeatRequest,
+                             protocol::CommitOffsetsRequest, protocol::FetchCommittedOffsetsRequest,
+                             protocol::LeaveGroupRequest, protocol::ServerStatusRequest>;
 
 struct RequestContext {
     Principal principal;
@@ -118,6 +119,9 @@ class Dispatcher {
     asio::awaitable<Result<protocol::ListOffsetsResponse>> handle(protocol::ListOffsetsRequest& r,
                                                                   Bytes& payload,
                                                                   const RequestContext& context);
+    asio::awaitable<Result<protocol::InitProducerResponse>> handle(protocol::InitProducerRequest& r,
+                                                                   Bytes& payload,
+                                                                   const RequestContext& context);
     asio::awaitable<Result<protocol::JoinGroupResponse>> handle(protocol::JoinGroupRequest& r,
                                                                 Bytes& payload,
                                                                 const RequestContext& context);

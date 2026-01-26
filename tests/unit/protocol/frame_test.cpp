@@ -202,6 +202,7 @@ TEST(MessageType, ValuesAndNamesAreFrozen) {
         {MessageType::publish, 20, "publish"},
         {MessageType::fetch, 21, "fetch"},
         {MessageType::list_offsets, 22, "list_offsets"},
+        {MessageType::init_producer, 23, "init_producer"},
         {MessageType::join_group, 30, "join_group"},
         {MessageType::heartbeat, 31, "heartbeat"},
         {MessageType::commit_offsets, 32, "commit_offsets"},

@@ -56,6 +56,8 @@ std::string_view to_string(MessageType type) noexcept {
             return "fetch";
         case MessageType::list_offsets:
             return "list_offsets";
+        case MessageType::init_producer:
+            return "init_producer";
         case MessageType::join_group:
             return "join_group";
         case MessageType::heartbeat:

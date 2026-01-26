@@ -342,6 +342,7 @@ Values are stable. Gaps are reserved for growth within each group.
 | 20 | Publish | client | No | Section 12.3 |
 | 21 | Fetch | client | No | Section 12.3 |
 | 22 | ListOffsets | client | No | Section 12.3 |
+| 23 | InitProducer | client | No | Section 12.3 |
 | 30 | JoinGroup | client | No | Section 12.4 |
 | 31 | Heartbeat | client | No | Section 12.4 |
 | 32 | CommitOffsets | client | No | Section 12.4 |
@@ -475,7 +476,7 @@ A topic summary is `name` (`name`), `topic_id` (`u64`), `partitions`
 (`u32`). To page through a larger listing, repeat the request with
 `start_after` set to the last name received until `more` is 0.
 
-### 12.3 Publish, Fetch and ListOffsets
+### 12.3 Publish, Fetch, ListOffsets and InitProducer
 
 Each request names one partition with `topic` (`name`) and `partition`
 (`u32`). An unknown topic or partition fails with `unknown_topic` or
@@ -546,6 +547,24 @@ Response:
 `log_start_offset` and `high_watermark` come from one snapshot of the
 partition. `offset` may come from a different one, so a receiver does not
 check it against them.
+
+**InitProducer (type 23).** The request body is empty. It obtains the
+identity a deduplicating producer stamps on its batches (`delivery.md`
+section 7).
+
+Response:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `producer_id` | `u64` | Not 0. Unique across server restarts. |
+| `producer_epoch` | `u16` | |
+
+The producer then publishes batches carrying `(producer_id, producer_epoch,
+sequence)`, with the sequence increasing by the batch's record count per
+partition. A retried batch whose sequence the partition still remembers is
+acknowledged with its original offsets and is not appended again. The other
+outcomes, including `unknown_producer`, are defined by `delivery.md`
+section 7.
 
 ### 12.4 Consumer groups
 
@@ -637,5 +656,6 @@ Response:
 | `src/protocol/auth_messages.hpp` | Authenticate (section 12.1). |
 | `src/protocol/topic_messages.hpp` | Topic administration (section 12.2). |
 | `src/protocol/partition_messages.hpp` | Publish, Fetch and ListOffsets (section 12.3). |
+| `src/protocol/producer_messages.hpp` | InitProducer (section 12.3). |
 | `src/protocol/group_messages.hpp` | Consumer groups (section 12.4). |
 | `src/protocol/status_messages.hpp` | ServerStatus (section 12.5). |

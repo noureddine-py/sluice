@@ -48,6 +48,7 @@ enum class MessageType : std::uint16_t {
     publish = 20,
     fetch = 21,
     list_offsets = 22,
+    init_producer = 23,
 
     join_group = 30,
     heartbeat = 31,
