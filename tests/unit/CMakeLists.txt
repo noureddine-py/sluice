@@ -95,3 +95,11 @@ rivet_add_gtest(rivet_daemon_test
   SOURCES
     daemon/daemon_test.cpp
   LIBS rivet_daemon rivet_test_support)
+
+rivet_add_gtest(rivet_security_test
+  LABEL unit
+  SOURCES
+    security/acl_test.cpp
+    security/credentials_test.cpp
+    security/token_test.cpp
+  LIBS rivet_security)
