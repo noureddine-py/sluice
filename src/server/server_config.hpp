@@ -21,6 +21,7 @@
 #include <rivet/error.hpp>
 
 #include "catalog/topic.hpp"
+#include "server/quotas.hpp"
 
 namespace rivet::server {
 
@@ -54,6 +55,11 @@ struct ServerConfig {
     std::chrono::milliseconds drain_timeout{5'000};
     // The configuration of a topic created without overrides.
     catalog::TopicConfig topic_defaults{};
+    // Failed Authenticate requests after which a connection is closed
+    // (Goodbye unauthenticated).
+    std::uint32_t max_authentication_failures = 5;
+    // Per-principal limits.
+    QuotaConfig quotas{};
 
     // invalid_argument naming the first setting out of range.
     [[nodiscard]] Status validate() const;

@@ -48,48 +48,105 @@ Error for_client(Error error, MessageType type) {
     return error;
 }
 
-// The topic or group a request names, for authorization.
-std::string_view resource_of(const protocol::CreateTopicRequest& r) {
-    return r.name;
+using security::Operation;
+using security::ResourceKind;
+
+// One permission a request needs: an operation on a named resource, or, with
+// `any`, on at least one resource of the kind.
+struct Permission {
+    ResourceKind kind;
+    std::string_view name;
+    Operation operation;
+    bool any = false;
+};
+using Permissions = std::vector<Permission>;
+
+Permission on_topic(std::string_view name, Operation operation) {
+    return {.kind = ResourceKind::topic, .name = name, .operation = operation};
 }
-std::string_view resource_of(const protocol::DeleteTopicRequest& r) {
-    return r.name;
+Permission on_group(std::string_view name, Operation operation) {
+    return {.kind = ResourceKind::group, .name = name, .operation = operation};
 }
-std::string_view resource_of(const protocol::DescribeTopicRequest& r) {
-    return r.name;
+Permission on_cluster(Operation operation) {
+    return {.kind = ResourceKind::cluster, .name = {}, .operation = operation};
 }
-std::string_view resource_of(const protocol::ListTopicsRequest& /*r*/) {
-    return {};
+
+// What each request needs (docs/security/threat-model.md, "Authorization").
+// Checked before the broker is asked anything, so a principal without a
+// permission learns nothing about whether the resource exists.
+Permissions required(const protocol::CreateTopicRequest& r) {
+    return {on_topic(r.name, Operation::create)};
 }
-std::string_view resource_of(const protocol::PublishRequest& r) {
-    return r.topic;
+Permissions required(const protocol::DeleteTopicRequest& r) {
+    return {on_topic(r.name, Operation::remove)};
 }
-std::string_view resource_of(const protocol::FetchRequest& r) {
-    return r.topic;
+Permissions required(const protocol::DescribeTopicRequest& r) {
+    return {on_topic(r.name, Operation::describe)};
 }
-std::string_view resource_of(const protocol::ListOffsetsRequest& r) {
-    return r.topic;
+Permissions required(const protocol::ListTopicsRequest& /*r*/) {
+    return {on_cluster(Operation::list_topics)};  // results also filtered by describe
 }
-std::string_view resource_of(const protocol::InitProducerRequest& /*r*/) {
-    return {};
+Permissions required(const protocol::PublishRequest& r) {
+    return {on_topic(r.topic, Operation::publish)};
 }
-std::string_view resource_of(const protocol::JoinGroupRequest& r) {
-    return r.group;
+Permissions required(const protocol::FetchRequest& r) {
+    return {on_topic(r.topic, Operation::consume)};
 }
-std::string_view resource_of(const protocol::HeartbeatRequest& r) {
-    return r.group;
+Permissions required(const protocol::ListOffsetsRequest& r) {
+    return {on_topic(r.topic, Operation::describe)};
 }
-std::string_view resource_of(const protocol::CommitOffsetsRequest& r) {
-    return r.group;
+Permissions required(const protocol::InitProducerRequest& /*r*/) {
+    // An identity is useful only to a principal that may publish somewhere.
+    return {Permission{
+        .kind = ResourceKind::topic, .name = {}, .operation = Operation::publish, .any = true}};
 }
-std::string_view resource_of(const protocol::FetchCommittedOffsetsRequest& r) {
-    return r.group;
+Permissions required(const protocol::JoinGroupRequest& r) {
+    Permissions out{on_group(r.group, Operation::consume)};
+    for (const std::string& topic : r.topics) {
+        out.push_back(on_topic(topic, Operation::consume));
+    }
+    return out;
 }
-std::string_view resource_of(const protocol::LeaveGroupRequest& r) {
-    return r.group;
+Permissions required(const protocol::HeartbeatRequest& r) {
+    return {on_group(r.group, Operation::consume)};
 }
-std::string_view resource_of(const protocol::ServerStatusRequest& /*r*/) {
-    return {};
+Permissions required(const protocol::CommitOffsetsRequest& r) {
+    Permissions out{on_group(r.group, Operation::commit)};
+    for (std::size_t i = 0; i < r.entries.size(); ++i) {
+        // Entries are sorted by topic, so each topic is checked once.
+        if (i == 0 || r.entries[i].topic != r.entries[i - 1].topic) {
+            out.push_back(on_topic(r.entries[i].topic, Operation::consume));
+        }
+    }
+    return out;
+}
+Permissions required(const protocol::FetchCommittedOffsetsRequest& r) {
+    Permissions out{on_group(r.group, Operation::describe)};
+    for (std::size_t i = 0; i < r.partitions.size(); ++i) {
+        if (i == 0 || r.partitions[i].topic != r.partitions[i - 1].topic) {
+            out.push_back(on_topic(r.partitions[i].topic, Operation::describe));
+        }
+    }
+    return out;  // a request for every position is filtered by describe
+}
+Permissions required(const protocol::LeaveGroupRequest& r) {
+    return {on_group(r.group, Operation::consume)};
+}
+Permissions required(const protocol::ServerStatusRequest& /*r*/) {
+    return {on_cluster(Operation::status)};
+}
+
+Error denied(const Principal& principal, const Permission& p) {
+    if (p.kind == ResourceKind::cluster) {
+        return make_error(ErrorCode::permission_denied, "principal {} may not {} the cluster",
+                          principal.name, to_string(p.operation));
+    }
+    if (p.any) {
+        return make_error(ErrorCode::permission_denied, "principal {} may not {} any {}",
+                          principal.name, to_string(p.operation), to_string(p.kind));
+    }
+    return make_error(ErrorCode::permission_denied, "principal {} may not {} {} '{}'",
+                      principal.name, to_string(p.operation), to_string(p.kind), p.name);
 }
 
 template <typename Message>
@@ -206,10 +263,13 @@ asio::awaitable<Bytes> Dispatcher::execute(Request& request, Bytes& payload,
 template <typename Message>
 asio::awaitable<Bytes> Dispatcher::run(Message& request, Bytes& payload,
                                        const RequestContext& context) {
-    if (Status allowed =
-            authorizer_.authorize(context.principal, Message::kType, resource_of(request));
-        !allowed.ok()) {
-        co_return error_payload(for_client(std::move(allowed).error(), Message::kType));
+    for (const Permission& p : required(request)) {
+        const bool allowed =
+            p.any ? authorizer_.allows_any(context.principal, p.kind, p.operation)
+                  : authorizer_.allows(context.principal, p.kind, p.name, p.operation);
+        if (!allowed) {
+            co_return error_payload(denied(context.principal, p));
+        }
     }
     auto response = co_await handle(request, payload, context);
     if (!response.ok()) {
@@ -249,12 +309,17 @@ asio::awaitable<Result<protocol::TopicDescription>> Dispatcher::handle(
 }
 
 asio::awaitable<Result<protocol::ListTopicsResponse>> Dispatcher::handle(
-    protocol::ListTopicsRequest& r, Bytes& /*payload*/, const RequestContext& /*context*/) {
+    protocol::ListTopicsRequest& r, Bytes& /*payload*/, const RequestContext& context) {
     std::vector<catalog::TopicInfo> topics = broker_.list_topics(r.prefix);
     std::ranges::sort(topics, {}, &catalog::TopicInfo::name);
     protocol::ListTopicsResponse out;
     for (const catalog::TopicInfo& info : topics) {
         if (!r.start_after.empty() && info.name <= r.start_after) {
+            continue;
+        }
+        // A topic the principal may not describe is not listed.
+        if (!authorizer_.allows(context.principal, ResourceKind::topic, info.name,
+                                Operation::describe)) {
             continue;
         }
         if (out.topics.size() == protocol::kMaxListedTopics) {
@@ -336,8 +401,7 @@ asio::awaitable<Result<protocol::EmptyResponse>> Dispatcher::handle(
 }
 
 asio::awaitable<Result<protocol::FetchCommittedOffsetsResponse>> Dispatcher::handle(
-    protocol::FetchCommittedOffsetsRequest& r, Bytes& /*payload*/,
-    const RequestContext& /*context*/) {
+    protocol::FetchCommittedOffsetsRequest& r, Bytes& /*payload*/, const RequestContext& context) {
     std::vector<std::pair<std::string, std::uint32_t>> partitions;
     partitions.reserve(r.partitions.size());
     for (protocol::TopicPartition& tp : r.partitions) {
@@ -345,6 +409,12 @@ asio::awaitable<Result<protocol::FetchCommittedOffsetsResponse>> Dispatcher::han
     }
     RIVET_ASSIGN_OR_CO_RETURN(std::vector<broker::CommittedEntry> committed,
                               broker_.fetch_committed_offsets(r.group, partitions));
+    // Named partitions were authorized up front; a request for every
+    // position omits topics the principal may not describe.
+    std::erase_if(committed, [&](const broker::CommittedEntry& e) {
+        return !authorizer_.allows(context.principal, ResourceKind::topic, e.topic,
+                                   Operation::describe);
+    });
     if (committed.size() > protocol::kMaxCommitEntries) {
         co_return make_error(ErrorCode::resource_exhausted,
                              "group '{}' has {} committed positions, more than one response "

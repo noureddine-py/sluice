@@ -30,7 +30,6 @@ constexpr std::size_t kMaxFramesPerWrite = 64;
 // unread input makes TCP reset the connection, which can destroy responses
 // the peer has not read yet.
 constexpr std::chrono::milliseconds kCloseLinger{1000};
-constexpr unsigned kMaxAuthenticationFailures = 5;
 
 std::string describe(const std::exception_ptr& error) {
     try {
@@ -73,6 +72,9 @@ Session::Session(Passkey, std::unique_ptr<Transport> transport, SessionEnvironme
       principal_(anonymous_principal()) {}
 
 Session::~Session() {
+    if (counted_principal_) {
+        env_.quotas.remove_connection(principal_.name);
+    }
     env_.counters.outbound_bytes.fetch_sub(outbound_bytes_, std::memory_order_relaxed);
     if (on_finished_) {
         on_finished_();
@@ -299,8 +301,15 @@ void Session::on_hello(const protocol::Frame& frame) {
         begin_close({.goodbye = std::nullopt, .cancel_long_polls = true});
         return;
     }
+    if (!env_.authenticator.required()) {
+        if (Status admitted = admit_principal(anonymous_principal()); !admitted.ok()) {
+            respond(frame.header, error_payload(admitted.error()));
+            begin_close({.goodbye = std::nullopt, .cancel_long_polls = true});
+            return;
+        }
+        authenticated_ = true;
+    }
     client_max_payload_ = hello->max_payload_size;
-    authenticated_ = !env_.authenticator.required();
     phase_ = Phase::open;
     last_activity_ = SteadyClock::now();
     // The watchdog may be sleeping until the handshake deadline; wake it to
@@ -324,17 +333,28 @@ void Session::on_authenticate(const protocol::Frame& frame) {
         begin_close({.goodbye = std::nullopt, .cancel_long_polls = true});
         return;
     }
+    if (env_.authenticator.required() && counted_principal_) {
+        // One identity per connection: switching principals mid-stream
+        // would race with the requests already running under the first.
+        respond(frame.header,
+                error_payload(make_error(ErrorCode::invalid_argument,
+                                         "this connection is already authenticated as {}",
+                                         principal_.name)));
+        return;
+    }
     // Authenticate runs inline, before the next frame is read, so requests
     // pipelined behind it see its outcome.
     Result<Principal> principal =
         env_.authenticator.authenticate(request->mechanism, request->credential);
     if (!principal.ok()) {
         ++authentication_failures_;
+        // The credential never appears in a log line or an error.
         obs::log_info("authentication_failed", {{"peer", transport_->peer()},
                                                 {"mechanism", request->mechanism},
-                                                {"code", to_string(principal.code())}});
+                                                {"credential", obs::Redacted{}},
+                                                {"reason", principal.error().message()}});
         respond(frame.header, error_payload(principal.error()));
-        if (authentication_failures_ >= kMaxAuthenticationFailures) {
+        if (authentication_failures_ >= env_.config.max_authentication_failures) {
             fail(make_error(ErrorCode::unauthenticated, "too many failed authentication attempts"));
         }
         return;
@@ -346,9 +366,26 @@ void Session::on_authenticate(const protocol::Frame& frame) {
                                                        "the server produced an invalid response")));
         return;
     }
-    principal_ = std::move(principal).value();
+    if (Status admitted = admit_principal(*principal); !admitted.ok()) {
+        respond(frame.header, error_payload(admitted.error()));
+        begin_close({.goodbye = std::nullopt, .cancel_long_polls = true});
+        return;
+    }
     authenticated_ = true;
+    obs::log_info("session_authenticated",
+                  {{"peer", transport_->peer()}, {"principal", principal_.name}});
     respond(frame.header, ok_payload(response));
+}
+
+Status Session::admit_principal(Principal principal) {
+    if (!env_.quotas.add_connection(principal.name)) {
+        return make_error(ErrorCode::resource_exhausted,
+                          "principal {} is at its limit of {} connections", principal.name,
+                          env_.config.quotas.max_connections_per_principal);
+    }
+    principal_ = std::move(principal);
+    counted_principal_ = true;
+    return {};
 }
 
 void Session::start_request(protocol::Frame frame, Request request) {
@@ -376,6 +413,21 @@ asio::awaitable<void> Session::run_request([[maybe_unused]] std::shared_ptr<Sess
     // exception: with Asio's default, the first co_await after a cancellation
     // throws, which would turn an ordinary close into an internal error.
     co_await asio::this_coro::throw_if_cancelled(false);
+    if (header.type == MessageType::publish) {
+        // Over its quota, a principal's publish waits here, holding its
+        // in-flight slot, or fails at once if the wait would be too long.
+        Result<std::chrono::nanoseconds> delay =
+            env_.quotas.admit_publish(principal_.name, payload.size());
+        if (!delay.ok()) {
+            respond(header, error_payload(delay.error()));
+            co_return;
+        }
+        if (*delay > std::chrono::nanoseconds::zero()) {
+            asio::steady_timer wait(executor_, *delay);
+            asio::error_code ignored;
+            co_await wait.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+        }
+    }
     const RequestContext context{.principal = principal_,
                                  .client_max_payload = client_max_payload_};
     Bytes response = co_await env_.dispatcher.execute(request, payload, context);

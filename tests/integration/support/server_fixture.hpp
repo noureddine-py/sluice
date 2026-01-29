@@ -30,7 +30,8 @@ class ServerFixture : public ::testing::Test {
     }
 
     // Opens the broker on first use and starts a server in front of it.
-    void start_server(const server::ServerConfig& config = test_config()) {
+    void start_server(const server::ServerConfig& config = test_config(),
+                      server::ServerSecurity security = {}) {
         if (!broker_) {
             broker::BrokerConfig c;
             c.data_dir = tmp_ / "data";
@@ -43,7 +44,7 @@ class ServerFixture : public ::testing::Test {
             broker_ = std::move(broker).value();
             broker_->start();
         }
-        auto server = server::Server::create(config, *broker_);
+        auto server = server::Server::create(config, *broker_, security);
         ASSERT_TRUE(server.ok()) << server.error().to_string();
         server_ = std::move(server).value();
         server_->start();

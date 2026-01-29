@@ -140,8 +140,8 @@ TEST(AccessControl, TheOpenImplementationsAllowEverythingWithoutCredentials) {
     EXPECT_EQ(authenticator.authenticate("token", as_bytes("secret")).code(),
               ErrorCode::unsupported);
     const AllowAll authorizer;
-    EXPECT_TRUE(
-        authorizer.authorize(anonymous_principal(), protocol::MessageType::delete_topic, "t").ok());
+    EXPECT_TRUE(authorizer.allows(anonymous_principal(), security::ResourceKind::topic, "t",
+                                  security::Operation::remove));
 }
 
 }  // namespace

@@ -282,7 +282,9 @@ TEST_F(ClientFailureTest, AuthenticatesWithAToken) {
     server_.reset();
     const TokenAuthenticator authenticator;
     const server::AllowAll authorizer;
-    auto secured = server::Server::create(sdk_server_config(), *broker_, authenticator, authorizer);
+    auto secured = server::Server::create(
+        sdk_server_config(), *broker_,
+        server::ServerSecurity{.authenticator = &authenticator, .authorizer = &authorizer});
     ASSERT_TRUE(secured.ok()) << secured.error().to_string();
     server_ = std::move(secured).value();
     server_->start();

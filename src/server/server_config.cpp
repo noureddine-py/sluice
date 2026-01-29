@@ -33,6 +33,11 @@ Status ServerConfig::validate() const {
     if (max_outbound_bytes == 0) {
         return make_error(ErrorCode::invalid_argument, "max_outbound_bytes must be positive");
     }
+    if (max_authentication_failures == 0) {
+        return make_error(ErrorCode::invalid_argument,
+                          "max_authentication_failures must be at least 1");
+    }
+    RIVET_TRY(quotas.validate());
     return topic_defaults.validate();
 }
 

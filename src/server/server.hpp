@@ -36,6 +36,7 @@
 #include "broker/broker.hpp"
 #include "server/access_control.hpp"
 #include "server/dispatcher.hpp"
+#include "server/quotas.hpp"
 #include "server/server_config.hpp"
 #include "server/session.hpp"
 
@@ -55,24 +56,26 @@ struct ServerStats {
     std::size_t peak_session_inbound_bytes = 0;
 };
 
+// How the server authenticates and authorizes. Every pointer may be null;
+// the defaults are the open implementations of development mode. Whatever
+// is given must outlive the server.
+struct ServerSecurity {
+    const Authenticator* authenticator = nullptr;  // null: NoAuthentication
+    const Authorizer* authorizer = nullptr;        // null: AllowAll
+};
+
 class Server {
     struct Passkey {
         explicit Passkey() = default;
     };
 
   public:
-    // Validates the configuration, binds and listens. Authentication disabled
-    // and every request allowed.
-    [[nodiscard]] static Result<std::unique_ptr<Server>> create(const ServerConfig& config,
-                                                                broker::Broker& broker);
-    // As above with explicit access control; both must outlive the server.
+    // Validates the configuration, binds and listens.
     [[nodiscard]] static Result<std::unique_ptr<Server>> create(const ServerConfig& config,
                                                                 broker::Broker& broker,
-                                                                const Authenticator& authenticator,
-                                                                const Authorizer& authorizer);
+                                                                ServerSecurity security = {});
 
-    Server(Passkey, const ServerConfig& config, broker::Broker& broker,
-           const Authenticator& authenticator, const Authorizer& authorizer);
+    Server(Passkey, const ServerConfig& config, broker::Broker& broker, ServerSecurity security);
     Server(const Server&) = delete;
     Server& operator=(const Server&) = delete;
     ~Server();
@@ -106,6 +109,7 @@ class Server {
     asio::ip::tcp::acceptor acceptor_;   // used on accept_strand_
     asio::steady_timer accept_backoff_;  // used on accept_strand_
     Dispatcher dispatcher_;
+    QuotaManager quotas_;
     ServerCounters counters_;
     SessionEnvironment environment_;
     std::uint16_t port_ = 0;

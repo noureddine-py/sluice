@@ -40,32 +40,29 @@ const AllowAll& open_authorizer() {
 
 }  // namespace
 
-Result<std::unique_ptr<Server>> Server::create(const ServerConfig& config, broker::Broker& broker) {
-    return create(config, broker, open_authenticator(), open_authorizer());
-}
-
 Result<std::unique_ptr<Server>> Server::create(const ServerConfig& config, broker::Broker& broker,
-                                               const Authenticator& authenticator,
-                                               const Authorizer& authorizer) {
+                                               ServerSecurity security) {
     RIVET_TRY(config.validate());
-    auto server = std::make_unique<Server>(Passkey{}, config, broker, authenticator, authorizer);
+    auto server = std::make_unique<Server>(Passkey{}, config, broker, security);
     RIVET_TRY(server->listen());
     return server;
 }
 
-Server::Server(Passkey, const ServerConfig& config, broker::Broker& broker,
-               const Authenticator& authenticator, const Authorizer& authorizer)
+Server::Server(Passkey, const ServerConfig& config, broker::Broker& broker, ServerSecurity security)
     : config_(config),
-      authenticator_(authenticator),
-      authorizer_(authorizer),
+      authenticator_(security.authenticator != nullptr ? *security.authenticator
+                                                       : open_authenticator()),
+      authorizer_(security.authorizer != nullptr ? *security.authorizer : open_authorizer()),
       io_(static_cast<int>(config.io_threads)),
       accept_strand_(asio::make_strand(io_)),
       acceptor_(accept_strand_),
       accept_backoff_(accept_strand_),
       dispatcher_(broker, config_, authorizer_),
+      quotas_(config_.quotas, system_clock()),
       environment_{.config = config_,
                    .dispatcher = dispatcher_,
                    .authenticator = authenticator_,
+                   .quotas = quotas_,
                    .counters = counters_} {}
 
 Server::~Server() {

@@ -51,6 +51,7 @@
 #include "protocol/frame_decoder.hpp"
 #include "server/access_control.hpp"
 #include "server/dispatcher.hpp"
+#include "server/quotas.hpp"
 #include "server/server_config.hpp"
 #include "server/signal.hpp"
 #include "server/transport.hpp"
@@ -78,6 +79,7 @@ struct SessionEnvironment {
     const ServerConfig& config;
     Dispatcher& dispatcher;
     const Authenticator& authenticator;
+    QuotaManager& quotas;
     ServerCounters& counters;
 };
 
@@ -141,6 +143,9 @@ class Session : public std::enable_shared_from_this<Session> {
     void on_frame(protocol::Frame frame);
     void on_hello(const protocol::Frame& frame);
     void on_authenticate(const protocol::Frame& frame);
+    // Makes `principal` this connection's identity, counting it against the
+    // principal's connection cap; resource_exhausted at the cap.
+    [[nodiscard]] Status admit_principal(Principal principal);
     void on_end_of_stream(const asio::error_code& ec);
     void start_request(protocol::Frame frame, Request request);
     void request_finished(std::uint64_t correlation_id, const std::exception_ptr& error);
@@ -178,6 +183,7 @@ class Session : public std::enable_shared_from_this<Session> {
     bool authenticated_ = false;
     unsigned authentication_failures_ = 0;
     Principal principal_;
+    bool counted_principal_ = false;  // principal_ holds a connection of its quota
 
     std::unordered_map<std::uint64_t, InFlight> in_flight_;
     std::deque<Outgoing> outbound_;

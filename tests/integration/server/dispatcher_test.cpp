@@ -24,13 +24,14 @@ constexpr std::uint32_t kClientLimit = 16U << 20U;
 // Denies deletion of one topic, to show the hook is consulted.
 class DenyDelete final : public Authorizer {
   public:
-    [[nodiscard]] Status authorize(const Principal& principal, protocol::MessageType type,
-                                   std::string_view resource) const override {
-        if (type == protocol::MessageType::delete_topic && resource == "protected") {
-            return make_error(ErrorCode::permission_denied, "{} may not delete '{}'",
-                              principal.name, resource);
-        }
-        return {};
+    [[nodiscard]] bool allows(const Principal& /*principal*/, security::ResourceKind kind,
+                              std::string_view name, security::Operation operation) const override {
+        return !(kind == security::ResourceKind::topic && operation == security::Operation::remove
+                 && name == "protected");
+    }
+    [[nodiscard]] bool allows_any(const Principal& /*principal*/, security::ResourceKind /*kind*/,
+                                  security::Operation /*operation*/) const override {
+        return true;
     }
 };
 

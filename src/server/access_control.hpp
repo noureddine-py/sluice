@@ -1,18 +1,24 @@
 #pragma once
 
 // The session's seams for authentication and authorization
-// (wire-protocol.md sections 3 and 12.1). Release 0.1 ships the open
-// implementations below; token authentication and ACLs implement the same
-// interfaces. Both are called on session strands, concurrently from many
-// sessions, so implementations must be thread-safe and must not block.
+// (wire-protocol.md sections 3 and 12.1; docs/security/threat-model.md).
+//
+// The dispatcher decides which (resource, operation) pairs a request needs;
+// an Authorizer only answers whether a principal holds one. Implementations
+// are called on session strands, concurrently from many sessions, so they
+// must be thread-safe and must not block.
 
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 
 #include <rivet/error.hpp>
 
 #include "base/bytes.hpp"
-#include "protocol/frame.hpp"
+#include "base/clock.hpp"
+#include "security/acl.hpp"
+#include "security/credentials.hpp"
 
 namespace rivet::server {
 
@@ -48,17 +54,21 @@ class Authorizer {
     Authorizer& operator=(const Authorizer&) = delete;
     virtual ~Authorizer() = default;
 
-    // Decides whether `principal` may perform `type` on `resource`: the topic
-    // or group the request names, or empty for server-wide requests
-    // (ListTopics, ServerStatus). Fails with permission_denied.
-    [[nodiscard]] virtual Status authorize(const Principal& principal, protocol::MessageType type,
-                                           std::string_view resource) const = 0;
+    // Whether `principal` may perform `operation` on resource `name` of
+    // `kind` (empty for the cluster).
+    [[nodiscard]] virtual bool allows(const Principal& principal, security::ResourceKind kind,
+                                      std::string_view name,
+                                      security::Operation operation) const = 0;
+
+    // Whether `principal` holds `operation` on any resource of `kind`.
+    [[nodiscard]] virtual bool allows_any(const Principal& principal, security::ResourceKind kind,
+                                          security::Operation operation) const = 0;
 };
 
 [[nodiscard]] const Principal& anonymous_principal();
 
-// Authentication disabled: no session needs it, and Authenticate fails with
-// unsupported.
+// Authentication disabled (development mode): no session needs it, and
+// Authenticate fails with unsupported.
 class NoAuthentication final : public Authenticator {
   public:
     [[nodiscard]] bool required() const noexcept override { return false; }
@@ -68,10 +78,52 @@ class NoAuthentication final : public Authenticator {
 
 class AllowAll final : public Authorizer {
   public:
-    [[nodiscard]] Status authorize(const Principal& /*principal*/, protocol::MessageType /*type*/,
-                                   std::string_view /*resource*/) const override {
-        return {};
+    [[nodiscard]] bool allows(const Principal& /*principal*/, security::ResourceKind /*kind*/,
+                              std::string_view /*name*/,
+                              security::Operation /*operation*/) const override {
+        return true;
     }
+    [[nodiscard]] bool allows_any(const Principal& /*principal*/, security::ResourceKind /*kind*/,
+                                  security::Operation /*operation*/) const override {
+        return true;
+    }
+};
+
+// The "token" mechanism against a credentials file. replace() swaps in a
+// reloaded file atomically: an Authenticate sees either the old set or the
+// new one, never a mix. Expiry is checked against the clock's wall time.
+class TokenAuthenticator final : public Authenticator {
+  public:
+    TokenAuthenticator(security::CredentialSet credentials, const Clock& clock);
+
+    [[nodiscard]] bool required() const noexcept override { return true; }
+    [[nodiscard]] Result<Principal> authenticate(std::string_view mechanism,
+                                                 ByteSpan credential) const override;
+    void replace(security::CredentialSet credentials);
+
+  private:
+    const Clock& clock_;
+    mutable std::mutex mu_;  // guards credentials_ (the pointer, not the set)
+    std::shared_ptr<const security::CredentialSet> credentials_;
+};
+
+// Grants exactly what an ACL file lists; replace() swaps in a reloaded file
+// atomically.
+class AclAuthorizer final : public Authorizer {
+  public:
+    explicit AclAuthorizer(security::AclSet acl);
+
+    [[nodiscard]] bool allows(const Principal& principal, security::ResourceKind kind,
+                              std::string_view name, security::Operation operation) const override;
+    [[nodiscard]] bool allows_any(const Principal& principal, security::ResourceKind kind,
+                                  security::Operation operation) const override;
+    void replace(security::AclSet acl);
+
+  private:
+    [[nodiscard]] std::shared_ptr<const security::AclSet> current() const;
+
+    mutable std::mutex mu_;  // guards acl_ (the pointer, not the set)
+    std::shared_ptr<const security::AclSet> acl_;
 };
 
 }  // namespace rivet::server
