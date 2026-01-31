@@ -7,11 +7,16 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <asio/io_context.hpp>
 #include <asio/ip/tcp.hpp>
+#include <asio/ssl/context.hpp>
+#include <asio/ssl/stream.hpp>
+#include <asio/write.hpp>
 
 #include <rivet/error.hpp>
 
@@ -41,6 +46,13 @@ class TestClient {
     [[nodiscard]] static Result<std::unique_ptr<TestClient>> connect(
         std::uint16_t port, std::chrono::milliseconds timeout = kWireTimeout,
         int receive_buffer_bytes = 0);
+
+    // Connects and completes a TLS handshake that trusts only `ca_file` and
+    // checks that the certificate matches `host`; connection_lost, naming
+    // the TLS error, if the handshake fails.
+    [[nodiscard]] static Result<std::unique_ptr<TestClient>> connect_tls(
+        std::uint16_t port, const std::string& ca_file, const std::string& host = "localhost",
+        std::chrono::milliseconds timeout = kWireTimeout);
 
     TestClient();
     TestClient(const TestClient&) = delete;
@@ -106,13 +118,37 @@ class TestClient {
 
     [[nodiscard]] std::uint64_t next_id() noexcept { return next_id_++; }
 
+    // The negotiated TLS version ("TLSv1.3"), or empty for plain TCP.
+    [[nodiscard]] std::string tls_version();
+
     // Ends the sending direction; the server may still answer.
     void shutdown_send();
     void close();
 
   private:
+    // Read and write through TLS when it was negotiated, else the socket.
+    template <typename Buffers, typename Handler>
+    void async_read_some(const Buffers& buffers, Handler&& handler) {
+        if (tls_) {
+            tls_->async_read_some(buffers, std::forward<Handler>(handler));
+        } else {
+            socket_.async_read_some(buffers, std::forward<Handler>(handler));
+        }
+    }
+    template <typename Buffers, typename Handler>
+    void async_write_all(const Buffers& buffers, Handler&& handler) {
+        if (tls_) {
+            asio::async_write(*tls_, buffers, std::forward<Handler>(handler));
+        } else {
+            asio::async_write(socket_, buffers, std::forward<Handler>(handler));
+        }
+    }
+    [[nodiscard]] asio::ip::tcp::socket& tcp() { return tls_ ? tls_->next_layer() : socket_; }
+
     asio::io_context io_;
     asio::ip::tcp::socket socket_;
+    std::unique_ptr<asio::ssl::context> tls_context_;
+    std::optional<asio::ssl::stream<asio::ip::tcp::socket>> tls_;  // owns the socket once set
     protocol::FrameDecoder decoder_{protocol::kMaxPayloadSize};
     Bytes buffer_;
     ByteSpan pending_;  // bytes read and not yet decoded; aliases buffer_

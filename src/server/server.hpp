@@ -28,6 +28,7 @@
 #include <asio/executor_work_guard.hpp>
 #include <asio/io_context.hpp>
 #include <asio/ip/tcp.hpp>
+#include <asio/ssl/context.hpp>
 #include <asio/steady_timer.hpp>
 #include <asio/strand.hpp>
 
@@ -62,6 +63,7 @@ struct ServerStats {
 struct ServerSecurity {
     const Authenticator* authenticator = nullptr;  // null: NoAuthentication
     const Authorizer* authorizer = nullptr;        // null: AllowAll
+    asio::ssl::context* tls = nullptr;             // null: plaintext TCP
 };
 
 class Server {
@@ -104,6 +106,7 @@ class Server {
     const ServerConfig config_;
     const Authenticator& authenticator_;
     const Authorizer& authorizer_;
+    asio::ssl::context* tls_;
     asio::io_context io_;
     asio::strand<asio::io_context::executor_type> accept_strand_;
     asio::ip::tcp::acceptor acceptor_;   // used on accept_strand_

@@ -4,8 +4,10 @@
 
 #include <asio/connect.hpp>
 #include <asio/write.hpp>
+#include <openssl/ssl.h>
 
 #include "base/try.hpp"
+#include "security/tls.hpp"
 
 namespace rivet::test {
 namespace {
@@ -40,14 +42,34 @@ Result<std::unique_ptr<TestClient>> TestClient::connect(std::uint16_t port,
     return client;
 }
 
+Result<std::unique_ptr<TestClient>> TestClient::connect_tls(std::uint16_t port,
+                                                            const std::string& ca_file,
+                                                            const std::string& host,
+                                                            std::chrono::milliseconds timeout) {
+    RIVET_ASSIGN_OR_RETURN(std::unique_ptr<TestClient> client, connect(port, timeout));
+    RIVET_ASSIGN_OR_RETURN(client->tls_context_, security::make_client_tls_context(ca_file));
+    client->tls_.emplace(std::move(client->socket_), *client->tls_context_);
+    RIVET_TRY(security::prepare_client_stream(*client->tls_, host));
+    std::optional<asio::error_code> result;
+    client->tls_->async_handshake(asio::ssl::stream_base::client,
+                                  [&result](const asio::error_code& ec) { result = ec; });
+    client->io_.restart();
+    client->io_.run_for(timeout);
+    if (!result || *result) {
+        return make_error(ErrorCode::connection_lost, "TLS handshake failed: {}",
+                          result ? result->message() : "timed out");
+    }
+    return client;
+}
+
 Status TestClient::send_bytes(ByteSpan bytes, std::chrono::milliseconds timeout) {
     std::optional<asio::error_code> result;
-    asio::async_write(socket_, asio::buffer(bytes.data(), bytes.size()),
-                      [&result](const asio::error_code& ec, std::size_t) { result = ec; });
+    async_write_all(asio::buffer(bytes.data(), bytes.size()),
+                    [&result](const asio::error_code& ec, std::size_t) { result = ec; });
     io_.restart();
     io_.run_for(timeout);
     if (!result) {
-        socket_.cancel();
+        tcp().cancel();
         io_.restart();
         io_.run();
         return make_error(ErrorCode::timed_out, "send of {} bytes did not complete", bytes.size());
@@ -84,15 +106,14 @@ Result<protocol::Frame> TestClient::read_frame(std::chrono::milliseconds timeout
         }
         std::optional<asio::error_code> result;
         std::size_t received = 0;
-        socket_.async_read_some(asio::buffer(buffer_),
-                                [&](const asio::error_code& ec, std::size_t n) {
-                                    result = ec;
-                                    received = n;
-                                });
+        async_read_some(asio::buffer(buffer_), [&](const asio::error_code& ec, std::size_t n) {
+            result = ec;
+            received = n;
+        });
         io_.restart();
         io_.run_for(remaining);
         if (!result) {
-            socket_.cancel();
+            tcp().cancel();
             io_.restart();
             io_.run();
             return make_error(ErrorCode::timed_out, "no frame within {} ms", timeout.count());
@@ -158,14 +179,18 @@ Result<FetchedBatches> TestClient::fetch(const protocol::FetchRequest& request,
     return fetched_batches_of(frame);
 }
 
+std::string TestClient::tls_version() {
+    return tls_ ? std::string(SSL_get_version(tls_->native_handle())) : std::string();
+}
+
 void TestClient::shutdown_send() {
     asio::error_code ignored;
-    socket_.shutdown(asio::ip::tcp::socket::shutdown_send, ignored);
+    tcp().shutdown(asio::ip::tcp::socket::shutdown_send, ignored);
 }
 
 void TestClient::close() {
     asio::error_code ignored;
-    socket_.close(ignored);
+    tcp().close(ignored);
     closed_ = true;
 }
 

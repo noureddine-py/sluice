@@ -108,6 +108,18 @@ bool Session::must_pause() const noexcept {
 }
 
 asio::awaitable<void> Session::read_loop([[maybe_unused]] std::shared_ptr<Session> self) {
+    {
+        asio::error_code ec;
+        co_await transport_->handshake(ec);
+        if (ec) {
+            // A plaintext client on a TLS port lands here, as does a client
+            // that rejected the certificate; neither can be sent a frame.
+            obs::log_debug("tls_handshake_failed",
+                           {{"peer", transport_->peer()}, {"reason", ec.message()}});
+            abort("handshake failed");
+            co_return;
+        }
+    }
     for (;;) {
         while (phase_ == Phase::open && must_pause()) {
             co_await changed_.wait();
@@ -188,6 +200,11 @@ asio::awaitable<void> Session::write_loop([[maybe_unused]] std::shared_ptr<Sessi
 asio::awaitable<void> Session::watch([[maybe_unused]] std::shared_ptr<Session> self) {
     const ServerConfig& config = env_.config;
     for (;;) {
+        // The session may have closed before this coroutine first ran; then
+        // nobody would cancel the timer armed below.
+        if (!accepting()) {
+            co_return;
+        }
         const MonoTime deadline = phase_ == Phase::handshake
                                       ? accepted_at_ + config.handshake_timeout
                                       : last_activity_ + config.idle_timeout;

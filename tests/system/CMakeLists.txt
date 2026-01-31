@@ -13,7 +13,7 @@ rivet_add_gtest(rivet_system_test
     support/rivetd_process.cpp
     support/wire.cpp
     ../integration/support/test_client.cpp
-  LIBS rivet_protocol rivet_record rivet_test_support rivet_dep_asio)
+  LIBS rivet_protocol rivet_record rivet_security rivet_test_support rivet_dep_asio)
 target_compile_definitions(rivet_system_test PRIVATE
   RIVETD_PATH="$<TARGET_FILE:rivetd>"
   RIVET_ADMIN_PATH="$<TARGET_FILE:rivet-admin>")

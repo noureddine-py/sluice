@@ -53,6 +53,7 @@ Server::Server(Passkey, const ServerConfig& config, broker::Broker& broker, Serv
       authenticator_(security.authenticator != nullptr ? *security.authenticator
                                                        : open_authenticator()),
       authorizer_(security.authorizer != nullptr ? *security.authorizer : open_authorizer()),
+      tls_(security.tls),
       io_(static_cast<int>(config.io_threads)),
       accept_strand_(asio::make_strand(io_)),
       acceptor_(accept_strand_),
@@ -175,9 +176,12 @@ void Server::start_session(asio::ip::tcp::socket socket) {
         id = next_session_id_++;
     }
     counters_.active_connections.fetch_add(1, std::memory_order_relaxed);
+    std::unique_ptr<Transport> transport =
+        tls_ != nullptr
+            ? std::unique_ptr<Transport>(std::make_unique<TlsTransport>(std::move(socket), *tls_))
+            : std::make_unique<TcpTransport>(std::move(socket));
     std::shared_ptr<Session> session =
-        Session::create(std::make_unique<TcpTransport>(std::move(socket)), environment_,
-                        [this, id] { session_finished(id); });
+        Session::create(std::move(transport), environment_, [this, id] { session_finished(id); });
     {
         const std::scoped_lock lock(mu_);
         sessions_.emplace(id, session);
@@ -195,7 +199,9 @@ void Server::session_finished(std::uint64_t id) {
 void Server::start_rejection(asio::ip::tcp::socket socket) {
     {
         const std::scoped_lock lock(mu_);
-        if (rejecting_ >= kMaxConcurrentRejections) {
+        // A TLS client could not read a plaintext Goodbye, and a handshake
+        // just to refuse would cost more than the connection is worth.
+        if (tls_ != nullptr || rejecting_ >= kMaxConcurrentRejections) {
             asio::error_code ignored;
             socket.close(ignored);
             return;

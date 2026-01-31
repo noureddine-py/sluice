@@ -28,6 +28,11 @@ TcpTransport::TcpTransport(asio::ip::tcp::socket socket)
     socket_.set_option(asio::ip::tcp::no_delay(true), ignored);
 }
 
+asio::awaitable<void> TcpTransport::handshake(asio::error_code& ec) {
+    ec.clear();
+    co_return;
+}
+
 asio::awaitable<std::size_t> TcpTransport::read_some(MutableByteSpan into, asio::error_code& ec) {
     co_return co_await socket_.async_read_some(asio::buffer(into.data(), into.size()),
                                                asio::redirect_error(asio::use_awaitable, ec));
@@ -46,6 +51,37 @@ void TcpTransport::shutdown_send() noexcept {
 void TcpTransport::close() noexcept {
     asio::error_code ignored;
     socket_.close(ignored);
+}
+
+TlsTransport::TlsTransport(asio::ip::tcp::socket socket, asio::ssl::context& context)
+    : stream_(std::move(socket), context), peer_(describe_peer(stream_.next_layer())) {
+    asio::error_code ignored;
+    stream_.next_layer().set_option(asio::ip::tcp::no_delay(true), ignored);
+}
+
+asio::awaitable<void> TlsTransport::handshake(asio::error_code& ec) {
+    co_await stream_.async_handshake(asio::ssl::stream_base::server,
+                                     asio::redirect_error(asio::use_awaitable, ec));
+}
+
+asio::awaitable<std::size_t> TlsTransport::read_some(MutableByteSpan into, asio::error_code& ec) {
+    co_return co_await stream_.async_read_some(asio::buffer(into.data(), into.size()),
+                                               asio::redirect_error(asio::use_awaitable, ec));
+}
+
+asio::awaitable<void> TlsTransport::write(std::span<const asio::const_buffer> buffers,
+                                          asio::error_code& ec) {
+    co_await asio::async_write(stream_, buffers, asio::redirect_error(asio::use_awaitable, ec));
+}
+
+void TlsTransport::shutdown_send() noexcept {
+    asio::error_code ignored;
+    stream_.lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_send, ignored);
+}
+
+void TlsTransport::close() noexcept {
+    asio::error_code ignored;
+    stream_.lowest_layer().close(ignored);
 }
 
 }  // namespace rivet::server
