@@ -87,6 +87,9 @@ TestPki make_test_pki(const std::filesystem::path& dir, const std::string& prefi
     write_pem(pki.ca_certificate, ca.get(), nullptr);
     write_pem(pki.server_certificate, server.get(), nullptr);
     write_pem(pki.server_key, nullptr, server_key.get());
+    // As a deployment should: the key readable by its owner only.
+    std::filesystem::permissions(
+        pki.server_key, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
     return pki;
 }
 

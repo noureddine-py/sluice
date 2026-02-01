@@ -1,13 +1,19 @@
 #include "daemon/daemon.hpp"
 
 #include <csignal>
+#include <filesystem>
+#include <format>
 #include <future>
 
 #include <asio/ip/address.hpp>
 #include <asio/signal_set.hpp>
 
 #include "base/try.hpp"
+#include "io/file_system.hpp"
 #include "observability/log.hpp"
+#include "security/acl.hpp"
+#include "security/credentials.hpp"
+#include "security/tls.hpp"
 
 namespace rivet::daemon {
 
@@ -66,6 +72,13 @@ server::ServerConfig server_config_from(const config::DaemonSettings& s) {
     c.max_outbound_bytes = s.outbound_queue_bytes;
     c.drain_timeout = s.drain_timeout;
     c.topic_defaults = topic_defaults_from(s);
+    c.max_authentication_failures = static_cast<std::uint32_t>(s.max_authentication_failures);
+    c.quotas = server::QuotaConfig{
+        .publish_bytes_per_second = s.publish_bytes_per_second,
+        .publish_burst_bytes = s.publish_burst_bytes,
+        .max_publish_delay = s.max_publish_delay,
+        .max_connections_per_principal = s.max_connections_per_principal,
+    };
     return c;
 }
 
@@ -76,10 +89,12 @@ Status check_transport_policy(const config::DaemonSettings& s) {
         return make_error(ErrorCode::invalid_argument, "server.listen_address '{}': {}",
                           s.listen_address, ec.message());
     }
-    if (!address.is_loopback() && !s.allow_insecure_remote) {
+    const bool secured = !s.tls_certificate_file.empty() && s.require_authentication;
+    if (!address.is_loopback() && !secured && !s.allow_insecure_remote) {
         return make_error(ErrorCode::invalid_argument,
                           "server.listen_address {} is not a loopback address; remote clients "
-                          "need TLS, which this build does not configure. Set "
+                          "need TLS (security.tls_certificate_file and tls_private_key_file) and "
+                          "authentication (security.require_authentication). Set "
                           "server.allow_insecure_remote = true only for development on a "
                           "trusted network",
                           s.listen_address);
@@ -87,14 +102,104 @@ Status check_transport_policy(const config::DaemonSettings& s) {
     return {};
 }
 
+namespace {
+
+template <typename Policy>
+Result<Policy> load_policy_file(const std::string& path, std::string_view what) {
+    Result<Bytes> bytes = io::read_file(io::posix_file_system(), path, config::kMaxConfigBytes);
+    if (!bytes.ok()) {
+        return with_context(std::move(bytes).error(), std::format("{} {}", what, path));
+    }
+    Result<Policy> parsed = Policy::parse(as_string_view(*bytes));
+    if (!parsed.ok()) {
+        return with_context(std::move(parsed).error(), std::format("{} {}", what, path));
+    }
+    return parsed;
+}
+
+}  // namespace
+
 Daemon::Daemon(Passkey, const config::DaemonSettings& settings)
     : settings_(settings),
       topic_defaults_(topic_defaults_from(settings)),
       signals_(admin_io_, SIGINT, SIGTERM),
-      signal_future_(signal_received_.get_future()) {
+      signal_future_(signal_received_.get_future()),
+      reload_signals_(admin_io_, SIGHUP) {
     signals_.async_wait([this](const asio::error_code& ec, int signal) {
         signal_received_.set_value(ec ? 0 : signal);
     });
+    wait_for_reload();
+}
+
+void Daemon::wait_for_reload() {
+    reload_signals_.async_wait([this](const asio::error_code& ec, int /*signal*/) {
+        if (ec) {
+            return;  // cancelled by stop()
+        }
+        if (Status reloaded = reload_security(); !reloaded.ok()) {
+            obs::log_error("security_reload_failed", {{"error", reloaded.error().to_string()},
+                                                      {"action", "kept the current files"}});
+        }
+        wait_for_reload();
+    });
+}
+
+Status Daemon::start_security(const Clock& clock) {
+    if (settings_.require_authentication) {
+        RIVET_ASSIGN_OR_RETURN(security::CredentialSet credentials,
+                               load_policy_file<security::CredentialSet>(settings_.credentials_file,
+                                                                         "credentials file"));
+        RIVET_ASSIGN_OR_RETURN(security::AclSet acl,
+                               load_policy_file<security::AclSet>(settings_.acl_file, "ACL file"));
+        obs::log_info("security_loaded",
+                      {{"credentials", credentials.size()}, {"acl_principals", acl.principals()}});
+        authenticator_ =
+            std::make_unique<server::TokenAuthenticator>(std::move(credentials), clock);
+        authorizer_ = std::make_unique<server::AclAuthorizer>(std::move(acl));
+    } else {
+        obs::log_warn("development_mode",
+                      {{"reason",
+                        "security.require_authentication is false: every client acts "
+                        "as 'anonymous' with full access"}});
+    }
+    if (!settings_.tls_certificate_file.empty()) {
+        std::error_code ec;
+        const auto permissions =
+            std::filesystem::status(settings_.tls_private_key_file, ec).permissions();
+        using std::filesystem::perms;
+        if (!ec && (permissions & (perms::group_read | perms::others_read)) != perms::none) {
+            obs::log_warn("tls_key_readable",
+                          {{"file", settings_.tls_private_key_file},
+                           {"reason", "the private key is readable by other users"}});
+        }
+        RIVET_ASSIGN_OR_RETURN(tls_,
+                               security::make_server_tls_context(settings_.tls_certificate_file,
+                                                                 settings_.tls_private_key_file));
+    }
+    return {};
+}
+
+Status Daemon::reload_security() {
+    if (!authenticator_ || !authorizer_) {
+        return {};
+    }
+    // Both files are parsed before either is installed, so a mistake in one
+    // leaves both as they were.
+    RIVET_ASSIGN_OR_RETURN(
+        security::CredentialSet credentials,
+        load_policy_file<security::CredentialSet>(settings_.credentials_file, "credentials file"));
+    RIVET_ASSIGN_OR_RETURN(security::AclSet acl,
+                           load_policy_file<security::AclSet>(settings_.acl_file, "ACL file"));
+    const std::size_t credential_count = credentials.size();
+    const std::size_t principal_count = acl.principals();
+    // Grants first: a principal added to both files has its grants before it
+    // can log in, and one removed from both can no longer log in once its
+    // credential is gone. Each swap is atomic.
+    authorizer_->replace(std::move(acl));
+    authenticator_->replace(std::move(credentials));
+    obs::log_info("security_reloaded",
+                  {{"credentials", credential_count}, {"acl_principals", principal_count}});
+    return {};
 }
 
 Result<std::unique_ptr<Daemon>> Daemon::start(const config::DaemonSettings& settings,
@@ -139,16 +244,24 @@ Status Daemon::start_components(const Clock& clock) {
                   {{"opened", recovery.partitions_opened}, {"failed", recovery.partitions_failed}});
     broker_->start();
 
-    RIVET_ASSIGN_OR_RETURN(server_,
-                           server::Server::create(server_config_from(settings_), *broker_));
+    RIVET_TRY(start_security(clock));
+    RIVET_ASSIGN_OR_RETURN(server_, server::Server::create(server_config_from(settings_), *broker_,
+                                                           {.authenticator = authenticator_.get(),
+                                                            .authorizer = authorizer_.get(),
+                                                            .tls = tls_.get()}));
     server_->start();
-    if (!asio::ip::make_address(settings_.listen_address).is_loopback()) {
+    const bool secured = tls_ && authenticator_;
+    if (!asio::ip::make_address(settings_.listen_address).is_loopback() && !secured) {
         obs::log_warn("insecure_remote_listener",
                       {{"address", settings_.listen_address},
-                       {"reason", "allow_insecure_remote is set; traffic is unencrypted"}});
+                       {"reason",
+                        "allow_insecure_remote is set; traffic is unencrypted or "
+                        "unauthenticated"}});
     }
-    obs::log_info("server_listening",
-                  {{"address", settings_.listen_address}, {"port", server_->port()}});
+    obs::log_info("server_listening", {{"address", settings_.listen_address},
+                                       {"port", server_->port()},
+                                       {"tls", tls_ != nullptr},
+                                       {"authentication", authenticator_ != nullptr}});
 
     metrics_.add_collector([this](obs::MetricsWriter& w) {
         broker_->collect_metrics(w);
@@ -230,6 +343,7 @@ void Daemon::stop() {
     asio::post(admin_io_, [this] {
         asio::error_code ignored;
         signals_.cancel(ignored);
+        reload_signals_.cancel(ignored);
     });
     if (http_) {
         http_->stop();

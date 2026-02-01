@@ -5,6 +5,7 @@ rivet_add_gtest(rivet_server_test
   TIMEOUT 120
   SOURCES
     server/conversions_test.cpp
+    server/daemon_security_test.cpp
     server/dispatcher_test.cpp
     server/limits_test.cpp
     server/quotas_test.cpp
@@ -13,4 +14,4 @@ rivet_add_gtest(rivet_server_test
     server/tls_test.cpp
     support/test_certs.cpp
     support/test_client.cpp
-  LIBS rivet_server rivet_test_support)
+  LIBS rivet_daemon rivet_server rivet_test_support)

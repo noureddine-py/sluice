@@ -32,6 +32,8 @@ struct Option {
     std::uint64_t max = 0;
     std::string_view choices;  // choice: '|'-separated
     std::string_view description;
+    // An empty default means "not set" rather than "required".
+    bool optional = false;
 };
 
 // The single declaration of every option. Order is the order of the
@@ -42,8 +44,8 @@ const std::array kOptions = {
     // ---- server
     Option{"server.listen_address", Kind::string, &DaemonSettings::listen_address, "127.0.0.1", 0,
            0, "",
-           "Address to listen on. Anything other than a loopback address requires TLS, or "
-           "allow_insecure_remote = true."},
+           "Address to listen on. Anything other than a loopback address requires TLS and "
+           "require_authentication, or allow_insecure_remote = true."},
     Option{"server.port", Kind::integer, &DaemonSettings::port, "7480", 0, 65535, "",
            "TCP port. 0 picks a free port (useful for tests; the chosen port is logged)."},
     Option{"server.io_threads", Kind::integer, &DaemonSettings::io_threads, "2", 1, 256, "",
@@ -70,8 +72,8 @@ const std::array kOptions = {
            "", "How long orderly shutdown waits for in-flight requests."},
     Option{"server.allow_insecure_remote", Kind::boolean, &DaemonSettings::allow_insecure_remote,
            "false", 0, 0, "",
-           "Permit plaintext connections on a non-loopback address. Development only; never "
-           "a supported production configuration."},
+           "Permit a non-loopback listener without TLS or without authentication. Development "
+           "only; never a supported production configuration."},
     // ---- storage
     Option{"storage.data_dir", Kind::string, &DaemonSettings::data_dir, "", 0, 0, "",
            "Data directory. Required. Must be on a local Linux filesystem (ext4 or XFS)."},
@@ -134,6 +136,47 @@ const std::array kOptions = {
            "1000", 1, 100'000, "", "Members per consumer group."},
     Option{"groups.max_groups", Kind::integer, &DaemonSettings::max_groups, "10000", 1, 1'000'000,
            "", "Consumer groups with live members."},
+    // ---- security
+    Option{"security.require_authentication", Kind::boolean,
+           &DaemonSettings::require_authentication, "false", 0, 0, "",
+           "Require every connection to authenticate with a token and check each request "
+           "against the ACL file. When false the server runs in development mode: every client "
+           "acts as 'anonymous' with full access, and the startup log says so."},
+    Option{"security.credentials_file", Kind::string, &DaemonSettings::credentials_file, "", 0, 0,
+           "",
+           "File of SHA-256 token digests per principal (rivetd --generate-credential prints "
+           "entries). Required with require_authentication; reread on SIGHUP.",
+           true},
+    Option{"security.acl_file", Kind::string, &DaemonSettings::acl_file, "", 0, 0, "",
+           "File granting operations on topics, groups and the cluster per principal; anything "
+           "not granted is denied. Required with require_authentication; reread on SIGHUP.",
+           true},
+    Option{"security.tls_certificate_file", Kind::string, &DaemonSettings::tls_certificate_file, "",
+           0, 0, "",
+           "PEM certificate chain (server certificate first). With tls_private_key_file, clients "
+           "must connect with TLS 1.2 or later.",
+           true},
+    Option{"security.tls_private_key_file", Kind::string, &DaemonSettings::tls_private_key_file, "",
+           0, 0, "", "PEM private key of the TLS certificate. Keep it readable only by rivetd.",
+           true},
+    Option{"security.max_authentication_failures", Kind::integer,
+           &DaemonSettings::max_authentication_failures, "5", 1, 100, "",
+           "Failed Authenticate requests after which a connection is closed."},
+    // ---- quotas
+    Option{"quotas.publish_bytes_per_second", Kind::size, &DaemonSettings::publish_bytes_per_second,
+           "0", 0, 16 * GiB, "",
+           "Publish bytes per second per principal, across its connections; 0 is unlimited. A "
+           "publish over the rate is delayed, or fails with throttled if the delay would exceed "
+           "max_publish_delay."},
+    Option{"quotas.publish_burst_bytes", Kind::size, &DaemonSettings::publish_burst_bytes, "16MiB",
+           64 * KiB, 16 * GiB, "",
+           "Bytes a principal may publish at once before the rate applies."},
+    Option{"quotas.max_publish_delay", Kind::duration, &DaemonSettings::max_publish_delay, "1s", 0,
+           60'000, "", "Longest a publish is delayed to respect the rate before failing instead."},
+    Option{"quotas.max_connections_per_principal", Kind::integer,
+           &DaemonSettings::max_connections_per_principal, "0", 0, 100'000, "",
+           "Connections one principal may hold at once; 0 is unlimited. In development mode "
+           "every connection is 'anonymous', so this limits them all."},
     // ---- log
     Option{"log.level", Kind::choice, &DaemonSettings::log_level, "info", 0, 0,
            "debug|info|warn|error", "Minimum level written to stderr."},
@@ -282,6 +325,21 @@ Status check_cross_field(const DaemonSettings& s) {
         return make_error(ErrorCode::invalid_argument,
                           "groups.min_session_timeout exceeds groups.max_session_timeout");
     }
+    if (s.require_authentication && (s.credentials_file.empty() || s.acl_file.empty())) {
+        return make_error(ErrorCode::invalid_argument,
+                          "security.require_authentication needs security.credentials_file and "
+                          "security.acl_file");
+    }
+    if (!s.require_authentication && (!s.credentials_file.empty() || !s.acl_file.empty())) {
+        return make_error(ErrorCode::invalid_argument,
+                          "security.credentials_file and security.acl_file take effect only with "
+                          "security.require_authentication = true");
+    }
+    if (s.tls_certificate_file.empty() != s.tls_private_key_file.empty()) {
+        return make_error(ErrorCode::invalid_argument,
+                          "security.tls_certificate_file and security.tls_private_key_file go "
+                          "together");
+    }
     if (s.default_max_batch_bytes + 1024 > s.max_payload_size) {
         return make_error(ErrorCode::invalid_argument,
                           "topic_defaults.max_batch_bytes must leave room for request framing "
@@ -415,8 +473,9 @@ std::string configuration_reference() {
                 c = '/';
             }
         }
-        const std::string dflt =
-            opt.default_value.empty() ? "(required)" : std::format("`{}`", opt.default_value);
+        const std::string dflt = !opt.default_value.empty() ? std::format("`{}`", opt.default_value)
+                                 : opt.optional             ? std::string("(none)")
+                                                            : std::string("(required)");
         out +=
             std::format("| `{}` | {} | {} | {} | {} |\n", name, type, dflt, range, opt.description);
     }

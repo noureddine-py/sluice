@@ -69,6 +69,20 @@ struct DaemonSettings {
     std::uint64_t max_members_per_group = 0;
     std::uint64_t max_groups = 0;
 
+    // [security]
+    bool require_authentication = false;
+    std::string credentials_file;
+    std::string acl_file;
+    std::string tls_certificate_file;
+    std::string tls_private_key_file;
+    std::uint64_t max_authentication_failures = 0;
+
+    // [quotas]
+    std::uint64_t publish_bytes_per_second = 0;  // 0 = unlimited
+    std::uint64_t publish_burst_bytes = 0;
+    std::chrono::milliseconds max_publish_delay{};
+    std::uint64_t max_connections_per_principal = 0;  // 0 = unlimited
+
     // [log]
     std::string log_level;
 
