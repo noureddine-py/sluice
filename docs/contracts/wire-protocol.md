@@ -367,6 +367,8 @@ The server applies these checks in the order listed:
 | No common protocol version | session | Hello response `unsupported_version` | closed |
 | Unknown message type | dispatcher | response `unsupported` | kept |
 | Not authenticated | dispatcher | response `unauthenticated` | kept |
+| Not authorized (section 12.1) | dispatcher | response `permission_denied` | kept |
+| Publish over the principal's quota, beyond the longest delay | session | response `throttled` | kept |
 | Malformed body (section 9 rule 4) | handler | response `protocol_error` | closed |
 | Publish batch fails validation (section 12.3) | handler | response with the validation's code | kept |
 | A semantically invalid request (bad topic name, unknown topic, ...) | handler | response with the request's error code | kept |
@@ -407,8 +409,20 @@ Response:
 | `principal` | `string16` | At most 256 bytes. The identity the credential authenticated. |
 
 A mechanism the server does not offer fails with `unsupported`. A credential
-it does not accept fails with `unauthenticated`. Both keep the connection
-open; the server MAY close a connection after repeated failures.
+it does not accept fails with `unauthenticated`: "credential expired" for a
+token past its expiry, and "invalid credential" for every other rejection, so
+that unknown and revoked tokens look the same. Both keep the connection open
+until `security.max_authentication_failures` attempts have failed (default 5);
+the server then sends Goodbye `unauthenticated` and closes. A second
+Authenticate on an authenticated connection fails with `invalid_argument`.
+A principal at its connection cap gets `resource_exhausted`, and the
+connection closes.
+
+Once authenticated, every request is checked against the principal's
+grants before anything else happens, and fails with `permission_denied` if a
+grant is missing. That answer is the same whether or not the named resource
+exists. `docs/security/threat-model.md` section 6 lists what each request
+needs.
 
 ### 12.2 Topic administration
 
