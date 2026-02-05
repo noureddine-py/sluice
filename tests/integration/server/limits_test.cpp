@@ -9,6 +9,8 @@
 #include <thread>
 #include <vector>
 
+#include <asio/io_context.hpp>
+#include <asio/ip/tcp.hpp>
 #include <gtest/gtest.h>
 
 #include "integration/support/server_fixture.hpp"
@@ -252,6 +254,50 @@ TEST_F(LimitsTest, ShutdownEndsLongPollsAndSaysGoodbye) {
     EXPECT_LT(std::chrono::steady_clock::now() - started, test_config().drain_timeout + 2s);
     EXPECT_EQ(server_->stats().active_connections, 0U);
     EXPECT_FALSE(TestClient::connect(server_->port(), 500ms).ok());
+}
+
+TEST_F(LimitsTest, StopFinishesWithinTheDrainBoundWhateverPhaseSessionsAreIn) {
+    // Regression: a session that closed before its watchdog first ran kept
+    // the watchdog asleep until the idle deadline, ten minutes away by
+    // default, and stop() waited for it. The idle timeout here is the
+    // default; stop() must not depend on it.
+    server::ServerConfig config = test_config();
+    config.drain_timeout = 1s;
+    ASSERT_EQ(config.idle_timeout, server::ServerConfig{}.idle_timeout);
+    start_server(config);
+    create_topic("phases");
+
+    // Peers that connect and reset at once, racing the session's start.
+    asio::io_context io;
+    for (int i = 0; i < 200; ++i) {
+        asio::ip::tcp::socket socket(io);
+        socket.connect(
+            asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), server_->port()));
+        socket.set_option(asio::socket_base::linger(true, 0));  // close sends RST
+        if (i % 2 == 0) {
+            const Bytes partial(10, std::byte{0x52});
+            asio::error_code ignored;
+            socket.write_some(asio::buffer(partial), ignored);
+        }
+    }
+    // A session in each phase: handshake (no Hello), open and idle, open with
+    // a long poll in flight, and closing after a malformed body.
+    std::unique_ptr<TestClient> handshaking = connect();
+    std::unique_ptr<TestClient> idle = open_session();
+    std::unique_ptr<TestClient> polling = open_session();
+    std::unique_ptr<TestClient> malformed = open_session();
+    ASSERT_TRUE(handshaking && idle && polling && malformed);
+    ASSERT_TRUE(polling->send(long_poll("phases", 30'000), 1).ok());
+    ASSERT_TRUE(malformed->send_frame(MessageType::create_topic, 1, as_bytes("\x05")).ok());
+    ASSERT_TRUE(eventually([&] { return server_->stats().in_flight_requests == 1; }));
+
+    const auto started = std::chrono::steady_clock::now();
+    server_->stop();
+    const auto took = std::chrono::steady_clock::now() - started;
+    // drain_timeout, then at most a second of linger for peers that never
+    // close their end.
+    EXPECT_LT(took, config.drain_timeout + 1s + 2s);
+    EXPECT_EQ(server_->stats().active_connections, 0U);
 }
 
 }  // namespace

@@ -82,16 +82,23 @@ Session::~Session() {
 }
 
 void Session::start() {
-    const auto on_done = [self = shared_from_this()](const std::exception_ptr& error) {
-        if (error) {
-            obs::log_error("session_exception",
-                           {{"peer", self->transport_->peer()}, {"what", describe(error)}});
-            self->abort("internal error");
-        }
-    };
-    asio::co_spawn(executor_, read_loop(shared_from_this()), on_done);
-    asio::co_spawn(executor_, write_loop(shared_from_this()), on_done);
-    asio::co_spawn(executor_, watch(shared_from_this()), on_done);
+    // Spawned from one handler on the session's strand: each coroutine runs
+    // until its first suspension before anything else on the strand can, so
+    // none can see the session close before it has started. Spawned one by
+    // one from the accepting thread, the reader could fail (a peer that
+    // reset at once) and close the session before the watchdog first ran.
+    asio::post(executor_, [self = shared_from_this()] {
+        const auto on_done = [self](const std::exception_ptr& error) {
+            if (error) {
+                obs::log_error("session_exception",
+                               {{"peer", self->transport_->peer()}, {"what", describe(error)}});
+                self->abort("internal error");
+            }
+        };
+        asio::co_spawn(self->executor_, self->watch(self), on_done);
+        asio::co_spawn(self->executor_, self->write_loop(self), on_done);
+        asio::co_spawn(self->executor_, self->read_loop(self), on_done);
+    });
 }
 
 void Session::shutdown() {
@@ -527,6 +534,9 @@ void Session::begin_close(CloseRequest request) {
 
 asio::awaitable<void> Session::drain_and_close(std::shared_ptr<Session> self,
                                                CloseRequest request) {
+    if (phase_ != Phase::closing) {
+        co_return;  // closed at once before this coroutine first ran
+    }
     const MonoTime deadline = SteadyClock::now() + env_.config.drain_timeout;
     const auto wake_at = [this, &self](MonoTime when) {
         close_timer_.expires_at(when);
@@ -557,6 +567,9 @@ asio::awaitable<void> Session::drain_and_close(std::shared_ptr<Session> self,
         }
     }
     close_now();
+    // close_now() does nothing if something else closed the session first;
+    // the timer armed above must not keep the session alive either way.
+    close_timer_.cancel();
 }
 
 void Session::abort(std::string_view reason) {
