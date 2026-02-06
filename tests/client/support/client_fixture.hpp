@@ -28,17 +28,10 @@ class ClientFixture : public ServerFixture {
         port_ = server_->port();
     }
 
-    // The fixture's configuration with a short idle timeout. Server::stop()
-    // intermittently waits for one already-closed session until that
-    // session's idle deadline instead of drain_timeout (a server defect,
-    // reported to its owner); with 5 s instead of 10 min such a stop stays
-    // well inside the test timeout. SDK tests never leave a connection idle
-    // that long.
-    [[nodiscard]] static server::ServerConfig sdk_server_config() {
-        server::ServerConfig c = test_config();
-        c.idle_timeout = std::chrono::seconds(5);
-        return c;
-    }
+    // The fixture's server configuration. It used to shorten idle_timeout to
+    // hide a Server::stop() hang, fixed in bae840b; the default now applies,
+    // so these tests also guard that fix.
+    [[nodiscard]] static server::ServerConfig sdk_server_config() { return test_config(); }
 
     // Short backoff so reconnection tests run quickly; generous deadlines so
     // a loaded machine does not turn them into timeouts.
