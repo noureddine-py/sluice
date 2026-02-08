@@ -14,6 +14,11 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# Rivet uses no C++20 modules. Since 3.28 (CMP0155) CMake would scan every
+# C++20 source for them, and with Clang it then writes @<obj>.modmap arguments
+# into compile_commands.json; those files exist only after a build, so a
+# configure-only clang-tidy run cannot parse any translation unit.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
