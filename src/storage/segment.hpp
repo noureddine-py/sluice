@@ -26,13 +26,9 @@
 #include "io/file_system.hpp"
 #include "record/batch_format.hpp"
 #include "storage/offset_index.hpp"
+#include "storage/segment_format.hpp"
 
 namespace rivet::storage {
-
-inline constexpr std::uint32_t kSegmentMagic = 0x47535652;  // "RVSG"
-inline constexpr std::uint16_t kSegmentFormatVersion = 1;
-inline constexpr std::size_t kSegmentHeaderSize = 32;
-inline constexpr std::uint64_t kMaxSegmentBytes = 1ULL << 30U;
 
 [[nodiscard]] std::string segment_file_name(std::uint64_t base_offset);
 [[nodiscard]] std::string index_file_name(std::uint64_t base_offset);
@@ -41,16 +37,6 @@ inline constexpr std::uint64_t kMaxSegmentBytes = 1ULL << 30U;
 
 struct SegmentOptions {
     std::uint32_t index_interval_bytes = kDefaultIndexIntervalBytes;
-};
-
-// The producer fields of one batch, as needed to rebuild deduplication state
-// (delivery.md section 7) after a restart.
-struct ProducerBatch {
-    record::ProducerInfo producer;
-    std::uint64_t base_offset = 0;
-    std::uint32_t record_count = 0;
-
-    friend bool operator==(const ProducerBatch&, const ProducerBatch&) = default;
 };
 
 // What recovery did to a segment, for logs and metrics.

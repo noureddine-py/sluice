@@ -6,7 +6,6 @@
 
 #include "base/assert.hpp"
 #include "base/checked.hpp"
-#include "base/crc32c.hpp"
 #include "base/try.hpp"
 
 namespace rivet::storage {
@@ -17,212 +16,18 @@ using record::BatchHeader;
 using record::kBatchHeaderSize;
 
 constexpr ErrorCode kCorrupt = ErrorCode::corrupt_data;
-// Recovery accepts any batch the format allows; the configured limit may have
-// been lowered since the batch was written.
-constexpr std::uint32_t kScanBatchLimit = record::BatchLimits::kMaxBatchBytesCap;
-constexpr std::size_t kScanChunkBytes = 1U << 20U;
 
-Bytes encode_segment_header(std::uint64_t base_offset, std::int64_t created_ms) {
-    Bytes out;
-    out.reserve(kSegmentHeaderSize);
-    ByteWriter w(out);
-    w.u32(kSegmentMagic);
-    w.u16(kSegmentFormatVersion);
-    w.u16(0);
-    w.u64(base_offset);
-    w.i64(created_ms);
-    w.u32(0);
-    w.u32(crc32c(out));
-    return out;
-}
-
-struct SegmentHeader {
-    std::uint64_t base_offset = 0;
-    std::int64_t created_ms = 0;
-};
-
-Result<SegmentHeader> decode_segment_header(ByteSpan data, const fs::path& path) {
-    ByteReader r(data, kCorrupt);
-    RIVET_ASSIGN_OR_RETURN(const std::uint32_t magic, r.u32());
-    if (magic != kSegmentMagic) {
-        return make_error(kCorrupt, "{}: bad segment magic {:#010x}", path.string(), magic);
-    }
-    RIVET_ASSIGN_OR_RETURN(const std::uint16_t version, r.u16());
-    if (version != kSegmentFormatVersion) {
-        return make_error(ErrorCode::unsupported_format, "{}: unsupported segment version {}",
-                          path.string(), version);
-    }
-    RIVET_ASSIGN_OR_RETURN(const std::uint16_t flags, r.u16());
-    SegmentHeader h;
-    RIVET_ASSIGN_OR_RETURN(h.base_offset, r.u64());
-    RIVET_ASSIGN_OR_RETURN(h.created_ms, r.i64());
-    RIVET_ASSIGN_OR_RETURN(const std::uint32_t reserved, r.u32());
-    RIVET_ASSIGN_OR_RETURN(const std::uint32_t crc, r.u32());
-    if (crc32c(data.first(28)) != crc) {
-        return make_error(kCorrupt, "{}: segment header checksum mismatch", path.string());
-    }
-    if (flags != 0 || reserved != 0) {
-        return make_error(kCorrupt, "{}: segment header reserved fields not zero", path.string());
-    }
-    return h;
-}
-
-// Sequential reader over a file with a refillable window, so scans issue one
-// large read per chunk instead of one small read per batch header.
-class ChunkReader {
-  public:
-    ChunkReader(const io::File& file, std::uint64_t file_size) : file_(file), size_(file_size) {}
-
-    // Returns a view of [position, position + length), or nullopt if that range
-    // extends past the end of the file. The view is invalidated by the next
-    // call.
-    Result<std::optional<ByteSpan>> view(std::uint64_t position, std::size_t length) {
-        if (position > size_ || length > size_ - position) {
-            return std::optional<ByteSpan>();
-        }
-        if (position < start_ || position + length > start_ + buffer_.size()) {
-            const std::size_t want = static_cast<std::size_t>(
-                std::min<std::uint64_t>(std::max(length, kScanChunkBytes), size_ - position));
-            buffer_.resize(want);
-            RIVET_TRY(io::read_exact(file_, position, buffer_, ErrorCode::io_error));
-            start_ = position;
-        }
-        return std::optional<ByteSpan>(ByteSpan(buffer_).subspan(position - start_, length));
-    }
-
-  private:
-    const io::File& file_;
-    std::uint64_t size_;
-    std::uint64_t start_ = 0;
-    Bytes buffer_;
-};
-
-struct ScanOutcome {
-    std::uint64_t end_position = 0;  // after the last valid batch
-    std::uint64_t next_offset = 0;
-    std::optional<std::int64_t> max_timestamp_ms{};
-    std::string invalid_reason{};  // non-empty if the scan stopped before EOF
-};
-
-// Walks batches from `position`, expecting contiguous offsets from
-// `next_offset`, until EOF or the first batch that is not valid. I/O errors are
-// returned as errors; invalid data ends the scan and is described in the
-// outcome. Valid batches are added to `index` when it is non-null.
-Result<ScanOutcome> scan_batches(const io::File& file, std::uint64_t file_size,
-                                 std::uint64_t position, std::uint64_t next_offset,
-                                 OffsetIndex* index,
-                                 std::vector<ProducerBatch>* producers = nullptr) {
-    ChunkReader reader(file, file_size);
-    ScanOutcome out{.end_position = position, .next_offset = next_offset};
-    while (out.end_position < file_size) {
-        const std::uint64_t pos = out.end_position;
-        RIVET_ASSIGN_OR_RETURN(const std::optional<ByteSpan> head,
-                               reader.view(pos, kBatchHeaderSize));
-        if (!head) {
-            out.invalid_reason = std::format("incomplete batch header at position {} ({} bytes)",
-                                             pos, file_size - pos);
-            break;
-        }
-        const Result<BatchHeader> header =
-            record::decode_batch_header(*head, kScanBatchLimit, kCorrupt);
-        if (!header.ok()) {
-            out.invalid_reason = std::format("invalid batch header at position {}: {}", pos,
-                                             header.error().message());
-            break;
-        }
-        if (header->base_offset != out.next_offset) {
-            out.invalid_reason = std::format("batch at position {} has base offset {}, expected {}",
-                                             pos, header->base_offset, out.next_offset);
-            break;
-        }
-        RIVET_ASSIGN_OR_RETURN(const std::optional<ByteSpan> whole,
-                               reader.view(pos, header->batch_length));
-        if (!whole) {
-            out.invalid_reason =
-                std::format("batch at position {} declares {} bytes but only {} remain", pos,
-                            header->batch_length, file_size - pos);
-            break;
-        }
-        const Status crc = record::verify_batch_checksum(*whole, *header, kCorrupt);
-        if (!crc.ok()) {
-            out.invalid_reason =
-                std::format("batch at position {}: {}", pos, crc.error().message());
-            break;
-        }
-        if (index != nullptr) {
-            index->on_batch(header->base_offset, static_cast<std::uint32_t>(pos),
-                            header->batch_length, header->max_timestamp_ms);
-        }
-        if (const std::optional<record::ProducerInfo>& producer = header->producer;
-            producers != nullptr && producer.has_value()) {
-            producers->push_back(ProducerBatch{.producer = *producer,
-                                               .base_offset = header->base_offset,
-                                               .record_count = header->record_count});
-        }
-        out.max_timestamp_ms = out.max_timestamp_ms
-                                   ? std::max(*out.max_timestamp_ms, header->max_timestamp_ms)
-                                   : header->max_timestamp_ms;
-        out.next_offset = header->next_offset();
-        out.end_position = pos + header->batch_length;
-    }
-    return out;
-}
-
-// Looks for any checksum-valid batch starting strictly after `from`. Finding
-// one means the damage at `from` is followed by real data, i.e. mid-log
-// corruption rather than a torn tail.
+// Whether any checksum-valid batch starts after `from`: the damage at `from`
+// is then mid-log corruption rather than a torn tail.
 Result<std::optional<std::uint64_t>> find_valid_batch_after(const io::File& file,
                                                             std::uint64_t file_size,
                                                             std::uint64_t from) {
-    ChunkReader reader(file, file_size);
-    // Batches are found by the first byte of their little-endian magic.
-    constexpr auto kFirstMagicByte = static_cast<std::byte>(record::kBatchMagic & 0xFFU);
-    std::uint64_t pos = from + 1;
-    while (pos + kBatchHeaderSize <= file_size) {
-        const std::size_t window =
-            static_cast<std::size_t>(std::min<std::uint64_t>(kScanChunkBytes, file_size - pos));
-        RIVET_ASSIGN_OR_RETURN(const std::optional<ByteSpan> chunk, reader.view(pos, window));
-        if (!chunk) {
-            break;  // cannot happen: the window lies within the file
-        }
-        const auto hit = std::find(chunk->begin(), chunk->end(), kFirstMagicByte);
-        if (hit == chunk->end()) {
-            pos += window;
-            continue;
-        }
-        const std::uint64_t candidate =
-            pos + static_cast<std::uint64_t>(std::distance(chunk->begin(), hit));
-        if (candidate + kBatchHeaderSize > file_size) {
-            break;
-        }
-        RIVET_ASSIGN_OR_RETURN(const std::optional<ByteSpan> head,
-                               reader.view(candidate, kBatchHeaderSize));
-        if (!head) {
-            break;  // cannot happen: the bounds were checked above
-        }
-        const Result<BatchHeader> header =
-            record::decode_batch_header(*head, kScanBatchLimit, kCorrupt);
-        if (header.ok() && header->batch_length <= file_size - candidate) {
-            RIVET_ASSIGN_OR_RETURN(const std::optional<ByteSpan> whole,
-                                   reader.view(candidate, header->batch_length));
-            if (whole && record::verify_batch_checksum(*whole, *header, kCorrupt).ok()) {
-                return std::optional<std::uint64_t>(candidate);
-            }
-        }
-        pos = candidate + 1;
+    RIVET_ASSIGN_OR_RETURN(const std::optional<FoundBatch> found,
+                           find_batch_after(file, file_size, from));
+    if (!found) {
+        return std::optional<std::uint64_t>();
     }
-    return std::optional<std::uint64_t>();
-}
-
-Result<SegmentHeader> read_segment_header(const io::File& file, std::uint64_t base_offset) {
-    Bytes buf(kSegmentHeaderSize);
-    RIVET_TRY(io::read_exact(file, 0, buf, kCorrupt));
-    RIVET_ASSIGN_OR_RETURN(const SegmentHeader h, decode_segment_header(buf, file.path()));
-    if (h.base_offset != base_offset) {
-        return make_error(kCorrupt, "{}: header base offset {} does not match file name",
-                          file.path().string(), h.base_offset);
-    }
-    return h;
+    return std::optional<std::uint64_t>(found->position);
 }
 
 }  // namespace
@@ -274,7 +79,8 @@ Result<std::shared_ptr<Segment>> Segment::create(io::FileSystem& fs, const fs::p
                                                  const SegmentOptions& options) {
     const fs::path path = dir / segment_file_name(base_offset);
     RIVET_ASSIGN_OR_RETURN(auto file, fs.open(path, io::OpenMode::create_exclusive));
-    RIVET_TRY(file->write_at(0, encode_segment_header(base_offset, created_ms)));
+    RIVET_TRY(file->write_at(0, encode_segment_header(SegmentHeader{.base_offset = base_offset,
+                                                                    .created_ms = created_ms})));
     RIVET_TRY(file->sync());
     return std::make_shared<Segment>(Passkey{}, fs, dir, base_offset, created_ms, std::move(file),
                                      OffsetIndex(base_offset, options.index_interval_bytes),
@@ -397,7 +203,8 @@ Result<std::shared_ptr<Segment>> Segment::open_active(io::FileSystem& fs, const 
     }
     if (!header) {
         RIVET_TRY(file->truncate(0));
-        RIVET_TRY(file->write_at(0, encode_segment_header(base_offset, now_ms)));
+        RIVET_TRY(file->write_at(0, encode_segment_header(SegmentHeader{.base_offset = base_offset,
+                                                                        .created_ms = now_ms})));
         RIVET_TRY(file->sync());
         recovery.header_rewritten = true;
         recovery.truncated_bytes = size;
