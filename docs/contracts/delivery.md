@@ -174,6 +174,10 @@ On startup each partition is recovered before the server reports ready:
     The partition enters the `failed` state and is not served. Nothing is
     truncated. An operator inspects it with `rivet-admin verify`.
 * Derived indexes are rebuilt whenever they disagree with the log.
+* Consecutive segments must be contiguous in offsets, except where the later
+  segment declares a gap left by an explicit repair (`storage-format.md`,
+  "Offset gaps"). A missing segment or overlapping segments fail the
+  partition.
 
 Why a torn tail can be discarded: a batch is acknowledged in `fsync` mode only
 after `fdatasync` succeeds, and a successful `fdatasync` covers every byte of
@@ -223,6 +227,11 @@ report not ready.
   batches beginning with the batch that contains the start offset; the client
   discards records before the start offset in that first batch.
 * A fetch never returns data at or beyond the HWM.
+* A start offset inside a repair gap (offsets removed by `rivet-admin repair`)
+  is served from the first offset after the gap, so the first returned record
+  has a larger offset than requested. Offsets therefore always increase but
+  are not guaranteed to be consecutive after a repair; a consumer that must
+  notice lost records compares consecutive offsets.
 * `start offset == HWM`: the response is empty, after waiting up to the
   request's `max_wait_ms` for new data.
 * `start offset < log start offset` or `start offset > HWM`: the fetch fails with

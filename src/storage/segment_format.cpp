@@ -52,8 +52,14 @@ Result<SegmentHeader> decode_segment_header(ByteSpan data, const fs::path& path)
     if (crc32c(data.first(28)) != crc) {
         return make_error(kCorrupt, "{}: segment header checksum mismatch", path.string());
     }
-    if (h.flags != 0 || reserved != 0) {
-        return make_error(kCorrupt, "{}: segment header reserved fields not zero", path.string());
+    if (reserved != 0) {
+        return make_error(kCorrupt, "{}: segment header reserved field not zero", path.string());
+    }
+    if ((h.flags & ~kKnownSegmentFlags) != 0) {
+        return make_error(ErrorCode::unsupported_format,
+                          "{}: segment header has unknown flags {:#06x} (written by a newer "
+                          "server?)",
+                          path.string(), h.flags);
     }
     return h;
 }

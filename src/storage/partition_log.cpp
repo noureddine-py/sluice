@@ -101,10 +101,8 @@ Status PartitionLog::recover(PartitionRecovery& recovery) {
             SegmentRecovery seg_rec;
             RIVET_ASSIGN_OR_RETURN(auto seg,
                                    Segment::open_sealed(*fs_, dir_, bases[i], options, seg_rec));
-            if (seg->next_offset() != bases[i + 1]) {
-                return make_error(ErrorCode::corrupt_data,
-                                  "segment {} ends at offset {} but the next segment starts at {}",
-                                  bases[i], seg->next_offset(), bases[i + 1]);
+            if (!segments_.empty()) {
+                RIVET_TRY(check_continuity(*segments_.back(), *seg, recovery));
             }
             if (seg_rec.index_rebuilt) {
                 ++recovery.indexes_rebuilt;
@@ -119,6 +117,9 @@ Status PartitionLog::recover(PartitionRecovery& recovery) {
             auto active, Segment::open_active(*fs_, dir_, bases.back(), clock_->wall_time_ms(),
                                               options, active_rec));
         recovery.producer_batches = std::move(active_rec.producer_batches);
+        if (!segments_.empty()) {
+            RIVET_TRY(check_continuity(*segments_.back(), *active, recovery));
+        }
         // After a process crash the tail of the active segment may have been
         // written but never synced. In fsync mode nothing may be visible
         // before it is durable (delivery.md section 4), so make the recovered
@@ -149,6 +150,26 @@ Status PartitionLog::recover(PartitionRecovery& recovery) {
         active_first_append_ms_ = segments_.back()->created_ms();
     }
     return {};
+}
+
+Status PartitionLog::check_continuity(const Segment& previous, const Segment& next,
+                                      PartitionRecovery& recovery) {
+    const std::uint64_t end = previous.next_offset();
+    const std::uint64_t base = next.base_offset();
+    if (base == end) {
+        return {};
+    }
+    if (base > end && next.follows_gap()) {
+        ++recovery.gaps;
+        recovery.gap_offsets += base - end;
+        recovery.notes.push_back(std::format(
+            "segment {} follows a repair gap: offsets [{}, {}) were removed", base, end, base));
+        return {};
+    }
+    return make_error(ErrorCode::corrupt_data,
+                      "segment {} ends at offset {} but the next segment starts at {}{}",
+                      previous.base_offset(), end, base,
+                      base > end ? " (a segment file is missing?)" : " (segments overlap)");
 }
 
 std::shared_ptr<Segment> PartitionLog::active() const {
@@ -381,6 +402,13 @@ Result<FetchResult> PartitionLog::read(std::uint64_t offset, std::uint32_t max_b
                                          });
         RIVET_ASSERT(it != segments_.begin(), "offset at or above log start has a segment");
         seg = *std::prev(it);
+        if (offset >= seg->next_offset() && it != segments_.end()) {
+            // The offset lies in a gap removed by a repair (ADR 0006): serve
+            // from the first offset after it. A sealed segment's end never
+            // changes, and a gap is always followed by a segment.
+            seg = *it;
+            offset = seg->base_offset();
+        }
         if (seg == segments_.back()) {
             end_position = active_visible_position_;
         }

@@ -113,12 +113,26 @@ pass or atomic write and are removed at startup.
 | ---: | ---: | --- | --- |
 | 0 | 4 | `magic` | `0x47535652` (bytes `R V S G`) |
 | 4 | 2 | `format_version` | `1` |
-| 6 | 2 | `flags` | zero |
+| 6 | 2 | `flags` | Bit 0 `follows_gap` (below); every other bit zero |
 | 8 | 8 | `base_offset` | Must equal the value in the file name |
 | 16 | 8 | `created_ms` | Wall-clock creation time (diagnostics, time-based rolling) |
 | 24 | 4 | reserved | zero |
 | 28 | 4 | `header_crc` | CRC-32C of bytes `[0, 28)` |
 | 32 | … | batches | Back to back. Offsets are contiguous across batches |
+
+`created_ms` records when the segment was created; a segment written by a
+repair takes the creation time of the segment its batches came from.
+
+**Offset gaps.** Offsets are contiguous within a segment, and normally each
+segment starts at the offset where the previous one ends. The single
+exception is a segment whose `follows_gap` flag is set: its base offset may be
+greater than the end of the segment before it, and the offsets in between were
+removed by an explicit repair (`rivet-admin repair`, ADR 0006). They are never
+assigned again. A discontinuity without the flag, or a segment starting before
+the previous one ends, is corruption and fails the partition. The flag means
+nothing on the first segment of a partition (its predecessor, if any, was
+removed by retention). A header with a flag bit this build does not know is
+refused with `unsupported_format`, like an unknown version.
 
 The last segment of a partition is **active** and receives appends; all
 others are **sealed** and immutable. A segment is sealed when appending the

@@ -41,10 +41,23 @@ struct ProducerBatch {
     friend bool operator==(const ProducerBatch&, const ProducerBatch&) = default;
 };
 
+// Segment header flags (storage-format.md, "Segment file").
+//
+// follows_gap: the segment's base offset is greater than the end of the
+// segment before it; the offsets in between were removed by an explicit
+// repair (ADR 0006). Recovery accepts a discontinuity between two segments
+// only when the later one carries this flag.
+inline constexpr std::uint16_t kSegmentFlagFollowsGap = 0x0001;
+inline constexpr std::uint16_t kKnownSegmentFlags = kSegmentFlagFollowsGap;
+
 struct SegmentHeader {
     std::uint64_t base_offset = 0;
     std::int64_t created_ms = 0;
     std::uint16_t flags = 0;
+
+    [[nodiscard]] bool follows_gap() const noexcept {
+        return (flags & kSegmentFlagFollowsGap) != 0;
+    }
 
     friend bool operator==(const SegmentHeader&, const SegmentHeader&) = default;
 };
@@ -52,7 +65,8 @@ struct SegmentHeader {
 [[nodiscard]] Bytes encode_segment_header(const SegmentHeader& header);
 
 // Decodes and validates the 32-byte header. A wrong magic, checksum or
-// reserved field is corrupt_data; another format version is
+// reserved field is corrupt_data; another format version, or a flag this
+// build does not know in a header whose checksum matches, is
 // unsupported_format. `path` names the file in messages.
 [[nodiscard]] Result<SegmentHeader> decode_segment_header(ByteSpan data,
                                                           const std::filesystem::path& path);

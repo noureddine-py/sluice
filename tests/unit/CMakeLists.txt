@@ -27,6 +27,7 @@ rivet_add_gtest(rivet_storage_test
     storage/offset_index_test.cpp
     storage/partition_log_test.cpp
     storage/retention_concurrency_test.cpp
+    storage/segment_gap_test.cpp
     storage/segment_test.cpp
   LIBS rivet_storage rivet_test_support)
 

@@ -77,6 +77,10 @@ struct PartitionRecovery {
     std::size_t indexes_rebuilt = 0;
     std::size_t files_removed = 0;
     std::uint64_t truncated_bytes = 0;
+    // Discontinuities between segments declared by a repair (ADR 0006), and
+    // the number of offsets they skip in total.
+    std::size_t gaps = 0;
+    std::uint64_t gap_offsets = 0;
     bool created = false;  // the partition had no segments and was initialised
     std::vector<std::string> notes;
     // Producer fields of the batches in the active segment, for rebuilding
@@ -159,7 +163,8 @@ class PartitionLog {
     // Batches starting with the one containing `offset`, limited by
     // `max_bytes` (at least one batch is returned when any is available).
     // offset_out_of_range if `offset` is below the log start or above the HWM;
-    // empty data if it equals the HWM.
+    // empty data if it equals the HWM. An offset inside a repair gap
+    // (ADR 0006) reads from the first offset after the gap.
     [[nodiscard]] Result<FetchResult> read(std::uint64_t offset, std::uint32_t max_bytes) const;
 
     // First visible offset whose record timestamp is >= `timestamp_ms`, or
@@ -181,6 +186,10 @@ class PartitionLog {
 
   private:
     [[nodiscard]] Status recover(PartitionRecovery& recovery);
+    // Accepts `next` after `previous` if its base offset is the end of
+    // `previous`, or greater and declared as a repair gap.
+    [[nodiscard]] static Status check_continuity(const Segment& previous, const Segment& next,
+                                                 PartitionRecovery& recovery);
     [[nodiscard]] Status roll(std::int64_t now_ms);
     [[nodiscard]] Status check_healthy() const;
     [[nodiscard]] std::shared_ptr<Segment> active() const;

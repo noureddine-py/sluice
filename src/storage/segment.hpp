@@ -92,7 +92,7 @@ class Segment {
             std::int64_t created_ms, std::unique_ptr<io::File> file, OffsetIndex index,
             std::uint64_t size, std::uint64_t next_offset,
             std::optional<std::int64_t> max_timestamp_ms, bool sealed,
-            const SegmentOptions& options);
+            const SegmentOptions& options, bool follows_gap = false);
 
     Segment(const Segment&) = delete;
     Segment& operator=(const Segment&) = delete;
@@ -100,6 +100,9 @@ class Segment {
 
     [[nodiscard]] std::uint64_t base_offset() const noexcept { return base_offset_; }
     [[nodiscard]] std::int64_t created_ms() const noexcept { return created_ms_; }
+    // The header declares that offsets before base_offset() and after the end
+    // of the previous segment were removed by a repair (ADR 0006).
+    [[nodiscard]] bool follows_gap() const noexcept { return follows_gap_; }
     [[nodiscard]] std::uint64_t next_offset() const;
     [[nodiscard]] std::uint64_t size_bytes() const;
     [[nodiscard]] std::optional<std::int64_t> max_timestamp_ms() const;
@@ -165,6 +168,7 @@ class Segment {
     std::filesystem::path dir_;
     const std::uint64_t base_offset_;
     const std::int64_t created_ms_;
+    const bool follows_gap_;
     std::unique_ptr<io::File> file_;
     SegmentOptions options_;
 

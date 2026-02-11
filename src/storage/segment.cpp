@@ -61,11 +61,12 @@ Segment::Segment(Passkey, io::FileSystem& fs, fs::path dir, std::uint64_t base_o
                  std::int64_t created_ms, std::unique_ptr<io::File> file, OffsetIndex index,
                  std::uint64_t size, std::uint64_t next_offset,
                  std::optional<std::int64_t> max_timestamp_ms, bool sealed,
-                 const SegmentOptions& options)
+                 const SegmentOptions& options, bool follows_gap)
     : fs_(&fs),
       dir_(std::move(dir)),
       base_offset_(base_offset),
       created_ms_(created_ms),
+      follows_gap_(follows_gap),
       file_(std::move(file)),
       options_(options),
       index_(std::move(index)),
@@ -159,9 +160,9 @@ Result<std::shared_ptr<Segment>> Segment::open_sealed(io::FileSystem& fs, const 
     if (indexed_max_ts) {
         max_ts = max_ts ? std::max(*max_ts, *indexed_max_ts) : indexed_max_ts;
     }
-    auto segment = std::make_shared<Segment>(Passkey{}, fs, dir, base_offset, header.created_ms,
-                                             std::move(file), std::move(*index), size,
-                                             scan.next_offset, max_ts, true, options);
+    auto segment = std::make_shared<Segment>(
+        Passkey{}, fs, dir, base_offset, header.created_ms, std::move(file), std::move(*index),
+        size, scan.next_offset, max_ts, true, options, header.follows_gap());
     if (recovery.index_rebuilt) {
         // Best effort: a missing index only costs a scan at the next start.
         (void)segment->write_index();
@@ -232,7 +233,8 @@ Result<std::shared_ptr<Segment>> Segment::open_active(io::FileSystem& fs, const 
     }
     return std::make_shared<Segment>(Passkey{}, fs, dir, base_offset, header->created_ms,
                                      std::move(file), std::move(index), scan.end_position,
-                                     scan.next_offset, scan.max_timestamp_ms, false, options);
+                                     scan.next_offset, scan.max_timestamp_ms, false, options,
+                                     header->follows_gap());
 }
 
 std::uint64_t Segment::next_offset() const {
