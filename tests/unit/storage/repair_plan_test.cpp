@@ -170,6 +170,7 @@ TEST_F(RepairPlanTest, MissingSegmentFileBecomesADeclaredGap) {
 
 TEST_F(RepairPlanTest, MidLogCorruptionInTheActiveSegment) {
     fill(30);
+    const std::uint64_t end = top_up_active(3);
     const std::uint64_t active = bases().back();
     const auto batches = batches_of(segment(active));
     ASSERT_GE(batches.size(), 3U) << "test setup: the active segment needs three batches";
@@ -180,7 +181,7 @@ TEST_F(RepairPlanTest, MidLogCorruptionInTheActiveSegment) {
     ASSERT_EQ(p.gaps.size(), 1U);
     EXPECT_EQ(p.gaps[0].begin, batches[1].base_offset);
     EXPECT_EQ(p.gaps[0].end, batches[2].base_offset);
-    EXPECT_EQ(p.log_end, 120U);
+    EXPECT_EQ(p.log_end, end);
 }
 
 TEST_F(RepairPlanTest, TornTailIsLeftToStartup) {

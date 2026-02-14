@@ -82,7 +82,11 @@ class PartitionFixture : public ::testing::Test {
     test::TempDir root_;
     fs::path dir_ = root_.path() / "partition";
     test::ManualClock clock_;
-    PartitionConfig config_{.segment_bytes = 1024, .index_interval_bytes = 256};
+    // os_buffered: the tests damage files after the log is closed, so syncing
+    // every batch would only slow them down. Segments are still sealed and
+    // indexed exactly as in fsync mode.
+    PartitionConfig config_{
+        .segment_bytes = 1024, .index_interval_bytes = 256, .durability = Durability::os_buffered};
 
     void SetUp() override { fs::create_directories(dir_); }
 
@@ -94,16 +98,29 @@ class PartitionFixture : public ::testing::Test {
         return std::move(log).value();
     }
 
-    // `batches` batches of 4 records each, every one synced; the log is
-    // closed afterwards so its files are complete and sealed segments have
-    // indexes.
+    // `batches` batches of 4 records each; the log is closed afterwards so
+    // its files are complete and sealed segments have indexes.
     void fill(int batches) {
         auto log = open();
         for (int i = 0; i < batches; ++i) {
             Bytes batch = test::make_numbered_batch(0, 4, "v", clock_.wall_time_ms());
             ASSERT_TRUE(log->append(batch, test::header_of(batch)).ok());
-            ASSERT_TRUE(log->sync().ok());
         }
+        ASSERT_TRUE(log->sync().ok());
+    }
+
+    // Appends batches until the active segment holds at least `min_batches`
+    // (or rolls, which starts a new one); returns the log end offset.
+    std::uint64_t top_up_active(std::size_t min_batches) {
+        for (;;) {
+            const std::vector<std::uint64_t> segs = bases();
+            if (!segs.empty() && batches_of(segment(segs.back())).size() >= min_batches) {
+                break;
+            }
+            fill(1);
+        }
+        auto log = open();
+        return log->offsets().log_end_offset;
     }
 
     [[nodiscard]] std::vector<std::uint64_t> bases() const {

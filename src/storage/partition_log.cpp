@@ -7,6 +7,7 @@
 #include "base/assert.hpp"
 #include "base/checked.hpp"
 #include "base/try.hpp"
+#include "storage/repair.hpp"
 
 namespace rivet::storage {
 namespace {
@@ -58,6 +59,14 @@ Result<std::unique_ptr<PartitionLog>> PartitionLog::open(io::FileSystem& fs, fs:
 
 Status PartitionLog::recover(PartitionRecovery& recovery) {
     RIVET_ASSIGN_OR_RETURN(const std::vector<std::string> names, fs_->list_directory(dir_));
+    if (std::find(names.begin(), names.end(), kRepairIntentName) != names.end()) {
+        // A half-repaired partition is never served (ADR 0006). Nothing is
+        // touched: the recorded steps expect the directory as they left it.
+        return make_error(ErrorCode::unavailable,
+                          "an interrupted repair is pending ({}); finish it with rivet-admin "
+                          "repair --apply",
+                          (dir_ / kRepairIntentName).string());
+    }
 
     std::vector<std::uint64_t> bases;
     std::vector<std::string> indexes;

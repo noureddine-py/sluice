@@ -107,6 +107,13 @@ appear in paths. Segment file names are the base offset as 20 decimal digits.
 Files ending in `.deleted` or `.tmp` are remnants of an interrupted retention
 pass or atomic write and are removed at startup.
 
+A file named `REPAIR` is the intent of a repair that has not finished
+(`src/storage/repair_apply.hpp` documents its encoding: magic `RVRP`, version
+1, the quarantine directory and every step, CRC-32C over the whole file). Its
+presence makes recovery refuse the partition without touching any file; only
+`rivet-admin repair --apply` removes it, after the last recorded step is
+durable.
+
 ## Segment file (`.log`)
 
 | Offset | Size | Field | Rules |

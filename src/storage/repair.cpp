@@ -7,6 +7,7 @@
 
 #include "base/crc32c.hpp"
 #include "base/try.hpp"
+#include "storage/repair_apply.hpp"
 #include "storage/segment.hpp"
 
 namespace rivet::storage {
@@ -219,7 +220,11 @@ std::string range_text(std::uint64_t begin, std::uint64_t end) {
 // Turns the per-segment analyses into the repaired layout and the steps that
 // produce it.
 Status assemble(io::FileSystem& fs, const fs::path& dir,
-                const std::vector<SegmentAnalysis>& segments, PartitionRepairPlan& plan) {
+                const std::vector<SegmentAnalysis>& segments, const std::vector<std::string>& names,
+                PartitionRepairPlan& plan) {
+    const auto has_index = [&](std::uint64_t base) {
+        return std::find(names.begin(), names.end(), index_file_name(base)) != names.end();
+    };
     std::vector<RepairStep> quarantines;
     std::vector<RepairStep> creates;
     std::vector<RepairStep> replacements;  // create_segment with target == source
@@ -290,8 +295,10 @@ Status assemble(io::FileSystem& fs, const fs::path& dir,
                 truncations.push_back(RepairStep{.action = RepairAction::truncate,
                                                  .target = seg.base,
                                                  .bytes = {0, run.bytes.end}});
-                index_removals.push_back(
-                    RepairStep{.action = RepairAction::remove_index, .target = seg.base});
+                if (has_index(seg.base)) {
+                    index_removals.push_back(
+                        RepairStep{.action = RepairAction::remove_index, .target = seg.base});
+                }
             }
             pieces.push_back(piece);
         }
@@ -328,8 +335,10 @@ Status assemble(io::FileSystem& fs, const fs::path& dir,
                 removals.push_back(
                     RepairStep{.action = RepairAction::remove_segment, .target = seg.base});
             }
-            index_removals.push_back(
-                RepairStep{.action = RepairAction::remove_index, .target = seg.base});
+            if (has_index(seg.base)) {
+                index_removals.push_back(
+                    RepairStep{.action = RepairAction::remove_index, .target = seg.base});
+            }
         }
     }
 
@@ -487,6 +496,30 @@ std::uint64_t PartitionRepairPlan::lost_offsets() const noexcept {
 
 Result<PartitionRepairPlan> plan_partition_repair(io::FileSystem& fs, const fs::path& dir) {
     PartitionRepairPlan plan;
+    // An interrupted repair is finished, not planned again: the directory is
+    // in an intermediate state that only the recorded steps explain.
+    Result<std::optional<RepairIntent>> intent = read_repair_intent(fs, dir);
+    if (!intent.ok()) {
+        if (intent.code() != ErrorCode::corrupt_data
+            && intent.code() != ErrorCode::unsupported_format) {
+            return std::move(intent).error();
+        }
+        plan.unrepairable.push_back(std::format(
+            "an interrupted repair left an unreadable {} file ({}); restore the partition from "
+            "a backup",
+            kRepairIntentName, intent.error().message()));
+        return plan;
+    }
+    if (*intent) {
+        plan.interrupted = true;
+        plan.quarantine = (*intent)->quarantine;
+        plan.steps = std::move((*intent)->steps);
+        plan.notes.push_back(std::format(
+            "an interrupted repair is pending ({} steps recorded, quarantine {}); applying "
+            "finishes it",
+            plan.steps.size(), plan.quarantine.string()));
+        return plan;
+    }
     RIVET_ASSIGN_OR_RETURN(const std::vector<std::string> names, fs.list_directory(dir));
     std::vector<std::uint64_t> bases;
     for (const std::string& name : names) {
@@ -511,7 +544,7 @@ Result<PartitionRepairPlan> plan_partition_repair(io::FileSystem& fs, const fs::
     if (!plan.unrepairable.empty()) {
         return plan;
     }
-    RIVET_TRY(assemble(fs, dir, segments, plan));
+    RIVET_TRY(assemble(fs, dir, segments, names, plan));
     if (!plan.unrepairable.empty()) {
         plan.damage.clear();
         plan.gaps.clear();

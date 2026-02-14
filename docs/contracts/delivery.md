@@ -178,6 +178,10 @@ On startup each partition is recovered before the server reports ready:
   segment declares a gap left by an explicit repair (`storage-format.md`,
   "Offset gaps"). A missing segment or overlapping segments fail the
   partition.
+* A partition directory holding a `REPAIR` intent file (an interrupted
+  `rivet-admin repair --apply`) fails with "an interrupted repair is pending"
+  and is left untouched until the repair is finished, so a half-repaired
+  partition is never served.
 
 Why a torn tail can be discarded: a batch is acknowledged in `fsync` mode only
 after `fdatasync` succeeds, and a successful `fdatasync` covers every byte of

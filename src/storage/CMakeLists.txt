@@ -2,6 +2,7 @@ add_library(rivet_storage STATIC
   offset_index.cpp
   partition_log.cpp
   repair.cpp
+  repair_apply.cpp
   segment.cpp
   segment_format.cpp)
 target_link_libraries(rivet_storage PUBLIC rivet_record rivet_io)
