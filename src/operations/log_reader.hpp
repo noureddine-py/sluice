@@ -59,7 +59,10 @@ struct SegmentScan {
     std::uint64_t file_size = 0;
     bool header_valid = false;
     std::string header_problem{};
-    bool unsupported_version = false;
+    bool unsupported_version = false;  // or flags this build does not know
+    // The header declares a repair gap before this segment (storage-format.md,
+    // "Offset gaps").
+    bool follows_gap = false;
     std::optional<std::int64_t> created_ms{};
     std::uint64_t valid_end = 0;    // bytes recovery keeps; 0 if the header is not valid
     std::uint64_t next_offset = 0;  // one past the last valid record
@@ -89,8 +92,17 @@ struct SegmentScan {
                                                std::uint64_t base_offset,
                                                const BatchVisitor* visitor);
 
+// Offsets [begin, end) that a repair removed: declared by the follows_gap
+// flag of the segment starting at `end`.
+struct DeclaredGap {
+    std::uint64_t begin = 0;
+    std::uint64_t end = 0;
+};
+
 struct PartitionScan {
     std::vector<SegmentScan> segments;
+    std::vector<DeclaredGap> gaps{};
+    bool repair_pending = false;  // a REPAIR intent file is present
     std::uint64_t log_start_offset = 0;
     std::uint64_t log_end_offset = 0;  // what startup would expose
     std::uint64_t records = 0;

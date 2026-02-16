@@ -127,6 +127,13 @@ Result<VerifyReport> verify_data_directory(io::FileSystem& fs, const fs::path& r
                                          .records = scan.records,
                                          .bytes = scan.bytes,
                                          .recovers = scan.recovers});
+            for (const DeclaredGap& gap : scan.gaps) {
+                report.notes.push_back(std::format(
+                    "{}: offsets [{}, {}) of topic '{}' partition {} were removed by a repair; "
+                    "reads skip them",
+                    (topic_rel / std::to_string(p)).generic_string(), gap.begin, gap.end,
+                    topic.name, p));
+            }
         }
         RIVET_ASSIGN_OR_RETURN(const auto partitions, list(fs, root, topic_rel, report.findings));
         for (const std::string& name : partitions.value_or(std::vector<std::string>{})) {

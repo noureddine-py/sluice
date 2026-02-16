@@ -7,6 +7,7 @@
 #include "base/crc32c.hpp"
 #include "base/try.hpp"
 #include "storage/offset_index.hpp"
+#include "storage/repair.hpp"
 #include "storage/segment.hpp"
 
 namespace rivet::operations {
@@ -47,15 +48,35 @@ void check_header(ByteSpan h, std::uint64_t base_offset, SegmentScan& scan) {
         scan.header_problem = std::format("unsupported segment format version {}", version);
     } else if (crc32c(h.first(28)) != crc) {
         scan.header_problem = "segment header checksum mismatch";
-    } else if (flags != 0 || reserved != 0) {
-        scan.header_problem = "segment header reserved fields are not zero";
+    } else if (reserved != 0) {
+        scan.header_problem = "segment header reserved field is not zero";
+    } else if ((flags & ~storage::kKnownSegmentFlags) != 0) {
+        scan.unsupported_version = true;
+        scan.header_problem = std::format(
+            "segment header has unknown flags {:#06x} (written by a newer server?)", flags);
     } else if (base != base_offset) {
         scan.header_problem =
             std::format("header base offset {} does not match the file name", base);
     } else {
         scan.header_valid = true;
         scan.created_ms = created;
+        scan.follows_gap = (flags & storage::kSegmentFlagFollowsGap) != 0;
     }
+}
+
+// Whether the segment at `path` has a valid header declaring a repair gap.
+// Read before the batches, so a scan never visits records past a gap that
+// is not declared.
+Result<bool> declares_gap(io::FileSystem& fs, const fs::path& path, std::uint64_t base_offset) {
+    RIVET_ASSIGN_OR_RETURN(const auto file, fs.open(path, io::OpenMode::read_only));
+    Bytes header;
+    RIVET_TRY(read_into(*file, 0, storage::kSegmentHeaderSize, header));
+    if (header.size() < storage::kSegmentHeaderSize) {
+        return false;
+    }
+    SegmentScan probe;
+    check_header(header, base_offset, probe);
+    return probe.header_valid && probe.follows_gap;
 }
 
 // The first position after `from` where a checksum-valid batch starts, if any.
@@ -304,7 +325,13 @@ Result<PartitionScan> scan_partition(io::FileSystem& fs, const fs::path& root,
     std::vector<std::uint64_t> index_bases;
     for (const std::string& name : *names) {
         const fs::path path = rel_dir / name;
-        if (name.ends_with(".deleted") || name.ends_with(".tmp")) {
+        if (name == storage::kRepairIntentName) {
+            out.repair_pending = true;
+            out.recovers = false;
+            findings.push_back({Severity::error, rel(path),
+                                "an interrupted repair is pending; the partition would fail at "
+                                "startup until rivet-admin repair --apply finishes it"});
+        } else if (name.ends_with(".deleted") || name.ends_with(".tmp")) {
             findings.push_back({Severity::warning, rel(path),
                                 "leftover of an interrupted segment removal or atomic write; "
                                 "startup removes it"});
@@ -335,14 +362,27 @@ Result<PartitionScan> scan_partition(io::FileSystem& fs, const fs::path& root,
             continue;  // every offset in it is below the range of interest
         }
         if (!out.segments.empty() && out.segments.back().next_offset != bases[i] && out.recovers) {
-            findings.push_back(
-                {Severity::error, rel(seg_rel),
-                 std::format("segment starts at offset {} but the previous one ends at {}; "
-                             "the partition would fail at startup",
-                             bases[i], out.segments.back().next_offset)});
-            out.recovers = false;
-            if (options.stop_at_damage) {
-                break;
+            const std::uint64_t previous_end = out.segments.back().next_offset;
+            bool declared = false;
+            if (bases[i] > previous_end) {
+                RIVET_ASSIGN_OR_RETURN(declared, declares_gap(fs, root / seg_rel, bases[i]));
+            }
+            if (declared) {
+                out.gaps.push_back(DeclaredGap{.begin = previous_end, .end = bases[i]});
+            } else {
+                findings.push_back(
+                    {Severity::error, rel(seg_rel),
+                     std::format("segment starts at offset {} but the previous one ends at {}{}; "
+                                 "the partition would fail at startup",
+                                 bases[i], previous_end,
+                                 bases[i] > previous_end
+                                     ? " and does not declare a repair gap (a segment file is "
+                                       "missing?)"
+                                     : " (segments overlap)")});
+                out.recovers = false;
+                if (options.stop_at_damage) {
+                    break;
+                }
             }
         }
         RIVET_ASSIGN_OR_RETURN(SegmentScan scan,

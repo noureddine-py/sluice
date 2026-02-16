@@ -1,5 +1,7 @@
 #include "operations/verify.hpp"
 
+#include <algorithm>
+#include <format>
 #include <fstream>
 
 #include <gmock/gmock.h>
@@ -12,6 +14,7 @@
 #include "record/batch_format.hpp"
 #include "storage/offset_index.hpp"
 #include "storage/partition_log.hpp"
+#include "storage/repair.hpp"
 #include "storage/segment.hpp"
 #include "support/manual_clock.hpp"
 #include "support/temp_dir.hpp"
@@ -329,6 +332,72 @@ TEST_F(VerifyTest, StartupRebuildsAnIndexThatDisagreesWithTheLog) {
     ASSERT_TRUE(log.ok());
     EXPECT_EQ((*log)->state(), storage::PartitionState::healthy) << (*log)->failure_reason();
     EXPECT_EQ(recovery.indexes_rebuilt, 1U);
+}
+
+// Rewrites a segment's header flags, keeping the header valid.
+void set_segment_flags(const fs::path& segment, std::uint16_t flags) {
+    auto file = io::posix_file_system().open(segment, io::OpenMode::read_write);
+    ASSERT_TRUE(file.ok()) << file.error().to_string();
+    auto header = storage::read_segment_header(**file, test::segment_base(segment));
+    ASSERT_TRUE(header.ok()) << header.error().to_string();
+    header->flags = flags;
+    ASSERT_TRUE((*file)->write_at(0, storage::encode_segment_header(*header)).ok());
+}
+
+TEST_F(VerifyTest, AcceptsAGapDeclaredByARepairAndNotesIt) {
+    const auto segments = test::segment_files(orders0());
+    ASSERT_GE(segments.size(), 3U);
+    const std::uint64_t removed = test::segment_base(segments[1]);
+    const std::uint64_t next = test::segment_base(segments[2]);
+    fs::remove(segments[1]);
+    fs::path idx = segments[1];
+    fs::remove(idx.replace_extension(".idx"));
+    set_segment_flags(segments[2], storage::kSegmentFlagFollowsGap);
+
+    const VerifyReport report = verify();
+    EXPECT_TRUE(report.clean()) << render_text(report);
+    EXPECT_TRUE(report.partitions.front().recovers);
+    const std::string expected = std::format("offsets [{}, {})", removed, next);
+    EXPECT_TRUE(std::any_of(report.notes.begin(), report.notes.end(), [&](const std::string& n) {
+        return n.find(expected) != std::string::npos
+               && n.find("removed by a repair") != std::string::npos;
+    })) << render_text(report);
+
+    // The server agrees.
+    storage::PartitionRecovery recovery;
+    test::ManualClock clock;
+    auto log = storage::PartitionLog::open(fs_, orders0(), {}, clock, recovery);
+    ASSERT_TRUE(log.ok());
+    EXPECT_EQ((*log)->state(), storage::PartitionState::healthy) << (*log)->failure_reason();
+    EXPECT_EQ(recovery.gaps, 1U);
+}
+
+TEST_F(VerifyTest, AnUndeclaredGapNamesTheLikelyCause) {
+    const auto segments = test::segment_files(orders0());
+    fs::remove(segments[1]);
+    const VerifyReport report = verify();
+    const Finding* f = find(report, "does not declare a repair gap");
+    ASSERT_NE(f, nullptr) << render_text(report);
+    EXPECT_EQ(f->severity, Severity::error);
+}
+
+TEST_F(VerifyTest, UnknownSegmentFlagsAreUnsupported) {
+    const auto segments = test::segment_files(orders0());
+    set_segment_flags(segments[1], 0x0100);
+    const VerifyReport report = verify();
+    const Finding* f = find(report, "unknown flags 0x0100");
+    ASSERT_NE(f, nullptr) << render_text(report);
+    EXPECT_EQ(f->severity, Severity::error);
+    EXPECT_FALSE(report.partitions.front().recovers);
+}
+
+TEST_F(VerifyTest, APendingRepairIsAnError) {
+    std::ofstream(orders0() / std::string(storage::kRepairIntentName)) << "intent";
+    const VerifyReport report = verify();
+    const Finding* f = find(report, "an interrupted repair is pending");
+    ASSERT_NE(f, nullptr) << render_text(report);
+    EXPECT_EQ(f->severity, Severity::error);
+    EXPECT_FALSE(report.partitions.front().recovers);
 }
 
 }  // namespace
