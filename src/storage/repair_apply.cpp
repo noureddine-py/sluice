@@ -280,6 +280,43 @@ Status check_sources(io::FileSystem& fs, const fs::path& dir, const PartitionRep
     return {};
 }
 
+// Opens every sealed segment the repair wrote with the server's own code,
+// which validates it batch by batch against its header and writes the
+// derived index it lacks, so the repaired partition verifies clean and
+// starts without a rebuild. Failure here means the result would not load;
+// the intent stays and the partition stays offline.
+Status check_and_index(io::FileSystem& fs, const fs::path& dir, const PartitionRepairPlan& plan) {
+    RIVET_ASSIGN_OR_RETURN(const std::vector<std::string> names, fs.list_directory(dir));
+    std::uint64_t last = 0;
+    for (const std::string& name : names) {
+        if (const auto base = parse_segment_file_name(name)) {
+            last = std::max(last, *base);
+        }
+    }
+    std::vector<std::uint64_t> touched;
+    for (const RepairStep& step : plan.steps) {
+        const bool writes = step.action == RepairAction::create_segment
+                            || step.action == RepairAction::truncate
+                            || step.action == RepairAction::rewrite_header;
+        if (writes && step.target != last) {
+            touched.push_back(step.target);
+        }
+    }
+    std::sort(touched.begin(), touched.end());
+    touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+    const SegmentOptions options{.index_interval_bytes = kDefaultIndexIntervalBytes};
+    for (const std::uint64_t base : touched) {
+        SegmentRecovery recovery;
+        Result<std::shared_ptr<Segment>> segment =
+            Segment::open_sealed(fs, dir, base, options, recovery);
+        if (!segment.ok()) {
+            return with_context(std::move(segment).error(),
+                                "the repaired segment does not validate");
+        }
+    }
+    return {};
+}
+
 }  // namespace
 
 Bytes encode_repair_intent(const RepairIntent& intent) {
@@ -442,6 +479,7 @@ Result<RepairOutcome> apply_partition_repair(io::FileSystem& fs, const fs::path&
     // Removals and renames are durable before the intent goes; until then a
     // restart refuses the partition and a rerun finishes the steps.
     RIVET_TRY(fs.sync_directory(dir));
+    RIVET_TRY(check_and_index(fs, dir, plan));
     RIVET_TRY(fs.remove_file(dir / kRepairIntentName));
     RIVET_TRY(fs.sync_directory(dir));
     return applier.outcome();
