@@ -480,7 +480,7 @@ std::string describe(const RepairStep& step) {
         case RepairAction::remove_segment:
             return std::format("remove {}", target);
         case RepairAction::remove_index:
-            return std::format("remove {} if present (startup rebuilds it)",
+            return std::format("remove the stale index {} (a fresh one is written at the end)",
                                index_file_name(step.target));
     }
     return "unknown step";

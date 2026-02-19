@@ -94,7 +94,11 @@ TEST_F(AdminCliTest, UsageErrorsExitWithTwo) {
              {"export", "--topic", "orders", "--partition", "x", data_},
              {"export", "--topic", "orders", "--from", "9", "--to", "3", data_},
              {"backup", data_},
-             {"restore", data_}}) {
+             {"restore", data_},
+             {"repair"},
+             {"repair", "--apply", data_},
+             {"repair", "--quarantine", (tmp_ / "q").string(), data_},
+             {"repair", "--apply", "--quarantine", (root_ / "q").string(), data_}}) {
         const CommandResult r = run_admin(args);
         EXPECT_EQ(r.exit_code, kUsage) << ::testing::PrintToString(args) << "\n" << r.err;
         EXPECT_THAT(r.err, HasSubstr("usage: rivet-admin"));
@@ -175,10 +179,12 @@ TEST_F(AdminCliTest, BackupVerifyAndRestoreRoundTrip) {
 TEST_F(AdminCliTest, ToolsRefuseADirectoryLockedByAnotherProcess) {
     const LockHolder holder(root_);
     const std::string pid = "pid " + std::to_string(holder.pid());
-    for (const std::vector<std::string>& args :
-         std::vector<std::vector<std::string>>{{"verify", data_},
-                                               {"export", "--topic", "orders", data_},
-                                               {"backup", data_, (tmp_ / "b").string()}}) {
+    for (const std::vector<std::string>& args : std::vector<std::vector<std::string>>{
+             {"verify", data_},
+             {"export", "--topic", "orders", data_},
+             {"backup", data_, (tmp_ / "b").string()},
+             {"repair", data_},
+             {"repair", "--apply", "--quarantine", (tmp_ / "q").string(), data_}}) {
         const CommandResult r = run_admin(args);
         EXPECT_EQ(r.exit_code, kCannotOperate) << args[0];
         EXPECT_THAT(r.err, HasSubstr(pid)) << args[0];
@@ -189,6 +195,40 @@ TEST_F(AdminCliTest, ToolsRefuseADirectoryLockedByAnotherProcess) {
     EXPECT_EQ(live.exit_code, kOk) << live.out;
     EXPECT_THAT(live.out, HasSubstr("--no-lock"));
     EXPECT_EQ(run_admin({"export", "--no-lock", "--topic", "events", data_}).exit_code, kOk);
+}
+
+TEST_F(AdminCliTest, RepairPlansThenAppliesAndTheResultVerifies) {
+    CommandResult r = run_admin({"repair", data_});
+    EXPECT_EQ(r.exit_code, kOk) << r.out << r.err;
+    EXPECT_THAT(r.out, HasSubstr("0 need repair"));
+
+    // Damage a batch in the middle of a sealed segment of orders/0.
+    const auto segments = segment_files(orders0());
+    ASSERT_GE(segments.size(), 3U);
+    {
+        std::fstream f(segments[1], std::ios::in | std::ios::out | std::ios::binary);
+        f.seekp(static_cast<std::streamoff>(storage::kSegmentHeaderSize + 300));
+        f.put('\x5A');
+    }
+    EXPECT_EQ(run_admin({"verify", data_}).exit_code, kFindings);
+
+    r = run_admin({"repair", data_});
+    EXPECT_EQ(r.exit_code, kFindings) << "a plan awaits --apply";
+    EXPECT_THAT(r.out, HasSubstr("plan only; nothing was changed"));
+    EXPECT_THAT(r.out, HasSubstr("needs repair"));
+    EXPECT_THAT(r.out, HasSubstr("step  1  copy bytes"));
+
+    const std::string quarantine = (tmp_ / "quarantine").string();
+    r = run_admin({"repair", "--apply", "--quarantine", quarantine, "--json", data_});
+    EXPECT_EQ(r.exit_code, kOk) << r.out << r.err;
+    EXPECT_THAT(r.out, HasSubstr("\"applied\":true"));
+    EXPECT_THAT(r.out, HasSubstr("\"clean\":true"));
+    EXPECT_TRUE(fs::exists(fs::path(quarantine) / "1" / "0"));
+
+    r = run_admin({"verify", data_});
+    EXPECT_EQ(r.exit_code, kOk) << r.out;
+    EXPECT_THAT(r.out, HasSubstr("removed by a repair"));
+    EXPECT_EQ(run_admin({"repair", data_}).exit_code, kOk);
 }
 
 }  // namespace

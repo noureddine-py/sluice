@@ -10,6 +10,7 @@ add_library(rivet_operations STATIC
   log_reader.cpp
   manifest.cpp
   record_export.cpp
+  repair.cpp
   sha256.cpp
   verify.cpp)
 target_link_libraries(rivet_operations

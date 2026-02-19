@@ -7,6 +7,7 @@
 | [0003](0003-asio-coroutines-execution-model.md) | Asio with C++20 coroutines as the execution model |
 | [0004](0004-server-side-assignment-eager-generations.md) | Server-side assignment with eager generations |
 | [0005](0005-strict-config-format.md) | A small strict configuration format with a single schema |
+| [0006](0006-explicit-partition-repair-with-offset-gaps.md) | Explicit partition repair that leaves declared offset gaps |
 
 The custom framed wire protocol is justified in `docs/contracts/wire-protocol.md`
 section 1 rather than in a separate record.

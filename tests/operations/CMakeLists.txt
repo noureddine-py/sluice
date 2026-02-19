@@ -10,6 +10,7 @@ rivet_add_gtest(rivet_operations_test
     fixture.cpp
     json_writer_test.cpp
     manifest_test.cpp
+    repair_test.cpp
     verify_test.cpp
   LIBS rivet_operations rivet_broker rivet_test_support)
 target_compile_definitions(rivet_operations_test PRIVATE

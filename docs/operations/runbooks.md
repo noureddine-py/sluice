@@ -63,17 +63,29 @@ and read the findings for the partition (`topics/<topic id>/<index>/…`):
 | error `sealed segment is damaged` / `header is damaged` | damage in an immutable segment | see below |
 | error `segment starts at offset X but the previous one ends at Y` | a segment file is missing | see below |
 
-**Damage in the log itself.** Rivet 0.1 has no repair command: it never
-discards data in the middle of a log on its own. The options, in order of
-preference:
+**Damage in the log itself.** Rivet never discards data in the middle of a
+log on its own. The options, in order of preference:
 
 1. Restore the data directory from a backup taken before the damage
-   ([backup-and-restore.md](backup-and-restore.md)).
-2. Salvage records with `rivet-admin export --topic T --partition P`, which
+   ([backup-and-restore.md](backup-and-restore.md)). Nothing is lost that
+   the backup holds.
+2. Repair the partition with `rivet-admin repair`
+   ([rivet-admin.md](rivet-admin.md#repair)): run it without `--apply` to see
+   exactly which offsets would be lost, then, with `rivetd` stopped,
+   `rivet-admin repair --apply --quarantine DIR DATA_DIR` with `DIR` on
+   another device. The partition keeps its offsets and consumer positions;
+   only the records in the damaged bytes are gone, and they are kept in
+   `DIR` for analysis. Start `rivetd` and check `/readyz`.
+3. Salvage records with `rivet-admin export --topic T --partition P`, which
    writes every record before the damage and stops there; then
    `--from <first offset after the damaged segment>` for the records after
    it. Recreate the topic and republish the exported records; their offsets
-   change and consumer positions for the old topic are lost with it.
+   change and consumer positions for the old topic are lost with it. Use
+   this when repair reports the partition as unrepairable.
+
+If `/readyz` reports `an interrupted repair is pending`, a `repair --apply`
+was stopped part-way: run the same command again to finish it (a plan shows
+the quarantine directory it recorded).
 
 Find the cause before reusing the device: check the kernel log and the
 device's error counters. Checksums detect damage; they do not prevent it.

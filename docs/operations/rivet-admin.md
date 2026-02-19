@@ -1,8 +1,9 @@
 # rivet-admin
 
-`rivet-admin` inspects, exports, backs up and restores a data directory
-without a running server. Every command except `restore` (which only creates
-a new directory) is read-only towards the data directory.
+`rivet-admin` inspects, exports, backs up, restores and repairs a data
+directory without a running server. Every command is read-only towards the
+data directory except `restore` (which only creates a new directory) and
+`repair --apply` (the one deliberately destructive command).
 
 ```
 rivet-admin verify [--json] [--no-lock] DATA_DIR
@@ -10,6 +11,8 @@ rivet-admin export --topic NAME [--partition N] [--from OFFSET] [--to OFFSET] [-
 rivet-admin backup DATA_DIR DEST
 rivet-admin backup --verify BACKUP
 rivet-admin restore BACKUP TARGET
+rivet-admin repair [--json] DATA_DIR
+rivet-admin repair --apply --quarantine DIR [--json] DATA_DIR
 rivet-admin --version | --help
 ```
 
@@ -18,8 +21,8 @@ anything unknown is a usage error. Numbers are decimal.
 
 | Exit code | Meaning |
 | ---: | --- |
-| 0 | Success. For `verify` and `backup --verify`: nothing to report. |
-| 1 | Findings: the data directory or backup is damaged, or an operation was refused because of damage. Details on stdout (`verify`, `backup --verify`) or stderr. |
+| 0 | Success. For `verify` and `backup --verify`: nothing to report. For `repair`: nothing is left to do. |
+| 1 | Findings: the data directory or backup is damaged, or an operation was refused because of damage. Details on stdout (`verify`, `backup --verify`, `repair`) or stderr. For `repair`: a plan awaits `--apply`, a partition cannot be repaired, or applying failed. |
 | 2 | Usage error. |
 | 3 | Cannot open or operate: the path is missing or not a data directory, the data format is unsupported, the directory is locked by `rivetd`, the destination already exists, or an I/O error. |
 
@@ -122,3 +125,101 @@ shows the segment boundaries).
 ## backup, backup --verify, restore
 
 See [backup-and-restore.md](backup-and-restore.md).
+
+## repair
+
+Repairs partitions whose log is damaged in the middle, which recovery
+refuses to do on its own (delivery contract §8): it gives up exactly the
+damaged byte ranges, keeps every valid record at its original offset, and
+declares the offsets it lost as a gap so they are never assigned again
+(storage format, "Offset gaps"; ADR 0006). Topics, configurations, other
+partitions and committed consumer positions are unchanged. It is the
+alternative to restoring a backup when the damage is confined to part of a
+log and losing those records is acceptable.
+
+**Plan first.** `rivet-admin repair DATA_DIR` takes the shared lock (like
+`verify`) and prints, for each partition that needs anything, the damaged
+byte ranges and why they are damaged, the offsets that will not exist
+afterwards, any move of the log start offset, and every step it would take.
+It changes nothing and exits 1 if a plan awaits `--apply`:
+
+```
+rivet-admin repair /var/lib/rivet: plan only; nothing was changed
+  topic 'orders' (id 1) partition 0 (topics/1/0): needs repair: 1 damaged byte range, 3 offsets would be lost
+    damage   00000000000000000009.log bytes [290, 549): batch at position 290: batch checksum mismatch at base offset 12: ...
+    gap      offsets [12, 15) will not exist: offsets [12, 15) were in damaged bytes
+    step  1  copy bytes [290, 549) of 00000000000000000009.log (259 bytes) to the quarantine directory
+    step  2  create 00000000000000000015.log from bytes [549, 808) of 00000000000000000009.log (follows a gap)
+    step  3  truncate 00000000000000000009.log to 290 bytes
+    step  4  remove the stale index 00000000000000000009.idx (a fresh one is written at the end)
+summary: 5 partitions checked, 1 needs repair, 0 cannot be repaired, 3 offsets would be lost
+```
+
+**Then apply.** `rivet-admin repair --apply --quarantine DIR DATA_DIR` takes
+the exclusive lock, so `rivetd` must be stopped and cannot start while it
+runs. It plans again (the plan is never stale), checks that every byte range
+it will read still has the checksum it was planned with, and carries the
+plan out. Every removed range is copied to
+`DIR/<topic id>/<partition>/<segment file>.<begin>-<end>` and synced before
+anything is changed. `DIR` must be outside the data directory; put it on
+another device if the damage may be a failing disk. Partitions are
+independent: one that cannot be repaired is reported and the others are
+still repaired.
+
+**What it repairs.** Mid-log corruption in the active or a sealed segment
+(including several damaged ranges in one segment), damage running to the
+end of a sealed segment, a damaged segment header (rewritten without loss
+when the batches behind it are intact), junk bytes between valid batches
+(removed without losing records), and missing segment files (declared as a
+gap). Damage at the very start of a partition moves its log start offset
+forward instead: consumers positioned before it get `offset_out_of_range`
+and apply their reset policy.
+
+**What it does not repair.** It reports these and changes nothing in that
+partition: segments written by a newer server (unknown version or header
+flags), overlapping segments, damage in the active segment followed only by
+batches with *earlier* offsets (the number of records lost cannot be
+known), a missing partition directory, and an unreadable catalog (no
+partition is examined then). Restore those from a backup. Torn tails,
+derived indexes and leftover files are left to startup, which already
+handles them; the plan mentions them as notes.
+
+**Interruptions.** Before changing a partition, `--apply` records its steps
+in `topics/<id>/<p>/REPAIR`. Until the repair completes, `rivetd` refuses
+that partition ("an interrupted repair is pending") and `verify` reports an
+error. Running `repair --apply` again finishes the recorded steps (each
+recognises when it is already done) in the quarantine directory it
+recorded; a plan prints that directory. A REPAIR file that cannot be read
+makes the partition unrepairable.
+
+**After a repair.** The partition opens healthy and `verify` is clean, with
+a note per gap. Consumers reading across a gap see offsets jump, as after
+retention; consumers whose committed position lies in a gap continue at the
+gap's end. Producer deduplication state for batches written before the
+repair may be shorter than usual (delivery contract §7), so a producer that
+retries a publish that was in doubt across the repair may write it twice.
+
+### repair --json
+
+One JSON object (`schema_version` 1):
+
+```json
+{"schema_version":1,"tool":"rivet-admin repair","data_dir":"/var/lib/rivet","applied":false,
+ "quarantine":null,"clean":false,"catalog_usable":true,
+ "summary":{"partitions_checked":5,"needing_repair":1,"unrepairable":0,"lost_offsets":3},
+ "partitions":[{"topic":"orders","topic_id":1,"partition":0,"path":"topics/1/0",
+   "interrupted":false,"needed":true,"lost_offsets":3,"log_start_before":0,"log_start_after":0,
+   "log_end":90,
+   "damage":[{"segment":"00000000000000000009.log","begin":290,"end":549,"reason":"..."}],
+   "gaps":[{"begin":12,"end":15,"reason":"..."}],
+   "steps":[{"action":"quarantine","description":"...","source":"00000000000000000009.log",
+             "target":"00000000000000000009.log","begin":290,"end":549,"follows_gap":false}],
+   "unrepairable":[],"notes":[],"outcome":null,"error":null}],
+ "catalog_findings":[],"notes":[]}
+```
+
+`action` is one of `quarantine`, `create_segment`, `rewrite_header`,
+`truncate`, `remove_segment`, `remove_index`. After `--apply`, `quarantine`
+is the absolute directory and each repaired partition has an `outcome`
+(`steps_run`, `steps_already_done`, `bytes_quarantined`, `bytes_copied`);
+a partition whose repair failed has an `error` string.

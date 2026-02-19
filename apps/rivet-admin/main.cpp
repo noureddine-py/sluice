@@ -1,5 +1,5 @@
-// rivet-admin: offline inspection, export, backup and restore of a Rivet
-// data directory (docs/operations/rivet-admin.md).
+// rivet-admin: offline inspection, export, backup, restore and repair of a
+// Rivet data directory (docs/operations/rivet-admin.md).
 //
 //   rivet-admin verify [--json] [--no-lock] DATA_DIR
 //   rivet-admin export --topic NAME [--partition N] [--from OFFSET] [--to OFFSET]
@@ -7,9 +7,13 @@
 //   rivet-admin backup DATA_DIR DEST
 //   rivet-admin backup --verify BACKUP
 //   rivet-admin restore BACKUP TARGET
+//   rivet-admin repair [--json] DATA_DIR
+//   rivet-admin repair --apply --quarantine DIR [--json] DATA_DIR
 //
-// Exit codes: 0 success (verify: no findings); 1 the data directory or
-// backup has findings, or an operation was refused because of them; 2 usage
+// Exit codes: 0 success (verify: no findings; repair: nothing left to do);
+// 1 the data directory or backup has findings, or an operation was refused
+// because of them (repair: a plan awaits --apply, or damage cannot be
+// repaired); 2 usage
 // error; 3 cannot open or operate (missing, not a data directory,
 // unsupported format, locked by rivetd, destination exists, I/O error).
 
@@ -26,6 +30,7 @@
 #include "io/file_system.hpp"
 #include "operations/backup.hpp"
 #include "operations/record_export.hpp"
+#include "operations/repair.hpp"
 #include "operations/verify.hpp"
 
 namespace {
@@ -44,6 +49,8 @@ constexpr std::string_view kUsage =
     "       rivet-admin backup DATA_DIR DEST\n"
     "       rivet-admin backup --verify BACKUP\n"
     "       rivet-admin restore BACKUP TARGET\n"
+    "       rivet-admin repair [--json] DATA_DIR\n"
+    "       rivet-admin repair --apply --quarantine DIR [--json] DATA_DIR\n"
     "       rivet-admin --version\n"
     "\n"
     "exit codes: 0 ok, 1 findings, 2 usage, 3 cannot open or operate\n";
@@ -287,6 +294,36 @@ int run_restore(const std::vector<std::string_view>& args) {
     return kExitOk;
 }
 
+int run_repair(const std::vector<std::string_view>& args) {
+    std::string error;
+    const auto a = parse(args, {"--apply", "--json"}, {"--quarantine"}, error);
+    if (!a) {
+        return usage_error(error);
+    }
+    if (a->positionals.size() != 1) {
+        return usage_error("repair takes one DATA_DIR");
+    }
+    ops::RepairOptions options{.apply = a->flags.contains("--apply")};
+    if (const auto it = a->options.find("--quarantine"); it != a->options.end()) {
+        if (!options.apply) {
+            return usage_error("--quarantine is only used with --apply");
+        }
+        options.quarantine = it->second;
+    } else if (options.apply) {
+        return usage_error("repair --apply needs --quarantine DIR for the removed bytes");
+    }
+    const auto report =
+        ops::repair_data_directory(rivet::io::posix_file_system(), a->positionals[0], options);
+    if (!report.ok()) {
+        return report.code() == rivet::ErrorCode::invalid_argument
+                   ? usage_error(report.error().message())
+                   : cannot_operate(report.error());
+    }
+    print(stdout,
+          a->flags.contains("--json") ? ops::render_json(*report) : ops::render_text(*report));
+    return report->clean() ? kExitOk : kExitFindings;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -315,6 +352,9 @@ int main(int argc, char** argv) {
     }
     if (command == "restore") {
         return run_restore(rest);
+    }
+    if (command == "repair") {
+        return run_repair(rest);
     }
     return usage_error("unknown command " + std::string(command));
 }
