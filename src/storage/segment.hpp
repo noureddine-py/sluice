@@ -134,6 +134,15 @@ class Segment {
     [[nodiscard]] Result<SegmentRead> read(std::uint64_t offset, std::uint32_t max_bytes,
                                            std::uint64_t end_position) const;
 
+    // Reads exactly out.size() bytes at `position`, which the caller has
+    // checked lie below size_bytes(). For copying pinned data (online
+    // backup); reads never block appends.
+    [[nodiscard]] Status read_raw(std::uint64_t position, MutableByteSpan out) const;
+
+    // The index file this segment would write now (storage-format.md, "Index
+    // file"). Meaningful for sealed segments, whose index is complete.
+    [[nodiscard]] Bytes encode_index() const;
+
     // Offset of the first record below `end_position` whose timestamp is
     // >= `timestamp_ms`, or nullopt if there is none. Record timestamps need
     // not be monotonic; "first" is in offset order.

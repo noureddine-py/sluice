@@ -1,5 +1,7 @@
 #include "storage/partition_log.hpp"
 
+#include <numeric>
+
 #include <gtest/gtest.h>
 
 #include "support/batches.hpp"
@@ -407,6 +409,76 @@ TEST_F(PartitionLogTest, ConfigValidation) {
     PartitionRecovery rec;
     EXPECT_EQ(PartitionLog::open(fs_, dir_.path(), config_, clock_, rec).code(),
               ErrorCode::invalid_argument);
+}
+
+// The bytes of a pinned view, decoded: every offset it holds.
+std::vector<std::uint64_t> offsets_pinned(const PinnedLog& pinned) {
+    std::vector<std::uint64_t> out;
+    for (const PinnedSegment& seg : pinned.segments) {
+        Bytes bytes(seg.length);
+        EXPECT_TRUE(seg.segment->read_raw(0, bytes).ok());
+        const std::vector<std::uint64_t> in_segment =
+            offsets_in(ByteSpan(bytes).subspan(kSegmentHeaderSize));
+        out.insert(out.end(), in_segment.begin(), in_segment.end());
+    }
+    return out;
+}
+
+TEST_F(PartitionLogTest, PinnedViewHoldsExactlyTheVisibleRecords) {
+    auto log = open();
+    for (int i = 0; i < 40; ++i) {
+        append(*log, 3);
+    }
+    ASSERT_TRUE(log->sync().ok());
+    append(*log, 3);  // written, not yet durable, so not visible
+    ASSERT_GT(log->segment_count(), 1U);
+
+    const Result<PinnedLog> pinned = log->pin_visible();
+    ASSERT_TRUE(pinned.ok()) << pinned.error().to_string();
+    EXPECT_EQ(pinned->log_start_offset, 0U);
+    EXPECT_EQ(pinned->high_watermark, 120U);
+    std::vector<std::uint64_t> expected(120);
+    std::iota(expected.begin(), expected.end(), 0U);
+    EXPECT_EQ(offsets_pinned(*pinned), expected);
+    for (std::size_t i = 0; i + 1 < pinned->segments.size(); ++i) {
+        EXPECT_TRUE(pinned->segments[i].sealed);
+        EXPECT_EQ(pinned->segments[i].length, pinned->segments[i].segment->size_bytes());
+    }
+    EXPECT_FALSE(pinned->segments.back().sealed);
+
+    // An index encoded from a sealed segment is the one it writes to disk.
+    const PinnedSegment& first = pinned->segments.front();
+    const auto on_disk =
+        io::read_file(fs_, dir_.path() / index_file_name(first.segment->base_offset()), 1U << 20U);
+    ASSERT_TRUE(on_disk.ok());
+    EXPECT_EQ(first.segment->encode_index(), *on_disk);
+}
+
+TEST_F(PartitionLogTest, PinnedViewSurvivesRetentionOfItsSegments) {
+    auto log = open();
+    for (int i = 0; i < 20; ++i) {
+        append(*log, 3);
+    }
+    ASSERT_TRUE(log->sync().ok());
+    const Result<PinnedLog> pinned = log->pin_visible();
+    ASSERT_TRUE(pinned.ok());
+    const std::vector<std::uint64_t> before = offsets_pinned(*pinned);
+
+    const auto removed = log->apply_retention(RetentionPolicy{.retention_bytes = 1});
+    ASSERT_TRUE(removed.ok());
+    ASSERT_GT(log->offsets().log_start_offset, 0U) << "retention removed pinned segments";
+    EXPECT_EQ(offsets_pinned(*pinned), before) << "unlinked files stay readable through the pin";
+}
+
+TEST_F(PartitionLogTest, FailedPartitionCannotBePinned) {
+    test::FaultInjectionFileSystem faulty(fs_);
+    faulty.add_rule({.op = test::FsOp::sync_data, .code = ErrorCode::io_error});
+    PartitionRecovery rec;
+    auto log = PartitionLog::open(faulty, dir_.path(), config_, clock_, rec);
+    ASSERT_TRUE(log.ok());
+    append(**log, 1);
+    EXPECT_FALSE((*log)->sync().ok());
+    EXPECT_EQ((*log)->pin_visible().code(), ErrorCode::partition_unavailable);
 }
 
 }  // namespace

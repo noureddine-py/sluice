@@ -126,6 +126,11 @@ class Catalog {
 
     [[nodiscard]] CatalogState state_copy() const;
 
+    // The state with every journaled entry applied, and the metadata-log
+    // offset it reflects, taken with the commit pipeline idle (online backup).
+    // Writes nothing. unavailable if the catalog has failed.
+    [[nodiscard]] Result<Snapshot> capture_snapshot();
+
   private:
     [[nodiscard]] Status recover(CatalogRecovery& recovery);
     [[nodiscard]] Status cleanup_topic_directories(CatalogRecovery& recovery);

@@ -313,12 +313,16 @@ Status Segment::seal() {
 }
 
 Status Segment::write_index() const {
-    Bytes encoded;
-    {
-        const std::scoped_lock lock(mu_);
-        encoded = index_.encode(static_cast<std::uint32_t>(size_));
-    }
-    return io::write_file_atomically(*fs_, index_path(), encoded);
+    return io::write_file_atomically(*fs_, index_path(), encode_index());
+}
+
+Bytes Segment::encode_index() const {
+    const std::scoped_lock lock(mu_);
+    return index_.encode(static_cast<std::uint32_t>(size_));
+}
+
+Status Segment::read_raw(std::uint64_t position, MutableByteSpan out) const {
+    return io::read_exact(*file_, position, out, ErrorCode::io_error);
 }
 
 Result<Segment::Located> Segment::locate(std::uint64_t offset, std::uint64_t position,

@@ -45,6 +45,23 @@
 
 namespace rivet::broker {
 
+// A consistent view of the whole broker for an online backup: the catalog
+// state at one instant, and for every partition of every topic active in
+// it, the visible records pinned at a later instant. Because high
+// watermarks only grow, every committed consumer position in the catalog
+// lies at or below its partition's pinned high watermark. Partitions are
+// pinned one after another, not atomically together: like the delivery
+// contract, a backup orders records within a partition only.
+struct BackupCapture {
+    catalog::Snapshot catalog;
+    struct Partition {
+        std::uint64_t topic_id = 0;
+        std::uint32_t partition = 0;
+        storage::PinnedLog log{};
+    };
+    std::vector<Partition> partitions{};  // by topic id, then index
+};
+
 struct BrokerConfig {
     std::filesystem::path data_dir{};
     bool create_data_dir = false;
@@ -194,6 +211,14 @@ class Broker {
         std::string_view group) const;
 
     // ---- operations ----
+    // Captures the state an online backup copies. Holds off topic creation,
+    // deletion and configuration changes for the duration of the capture
+    // only (no data is copied here); publishes, fetches and offset commits
+    // continue. partition_unavailable if any partition has failed, so a
+    // backup never silently lacks a partition; unavailable if the catalog
+    // has failed.
+    [[nodiscard]] Result<BackupCapture> capture_backup();
+
     [[nodiscard]] HealthReport health() const;
     // Emits storage, queue, group and lag metrics at scrape time. Series are
     // labelled by topic (operator-bounded), never by partition or member;
@@ -201,6 +226,9 @@ class Broker {
     void collect_metrics(obs::MetricsWriter& out) const;
     static constexpr std::size_t kMaxLagSeries = 1000;
     [[nodiscard]] std::uint64_t incarnation() const;
+    [[nodiscard]] const std::filesystem::path& data_directory() const noexcept {
+        return dir_->root();
+    }
     [[nodiscard]] const Clock& clock() const noexcept { return *clock_; }
     [[nodiscard]] asio::thread_pool::executor_type blocking_executor() noexcept {
         return pool_.get_executor();

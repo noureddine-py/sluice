@@ -469,6 +469,26 @@ Result<std::optional<std::uint64_t>> PartitionLog::offset_for_timestamp(
     return std::optional<std::uint64_t>();
 }
 
+Result<PinnedLog> PartitionLog::pin_visible() const {
+    const std::scoped_lock lock(mu_);
+    if (state_ == PartitionState::failed) {
+        return unavailable(failure_reason_);
+    }
+    PinnedLog out{.log_start_offset = log_start_offset_, .high_watermark = high_watermark_};
+    out.segments.reserve(segments_.size());
+    for (std::size_t i = 0; i < segments_.size(); ++i) {
+        const bool active = i + 1 == segments_.size();
+        // Every sealed segment is wholly visible: rolling makes the sealed
+        // segment's records visible under this mutex before the next one
+        // becomes active.
+        out.segments.push_back(
+            PinnedSegment{.segment = segments_[i],
+                          .length = active ? active_visible_position_ : segments_[i]->size_bytes(),
+                          .sealed = !active});
+    }
+    return out;
+}
+
 PartitionOffsets PartitionLog::offsets() const {
     const std::scoped_lock lock(mu_);
     return PartitionOffsets{log_start_offset_, high_watermark_, log_end_offset_};

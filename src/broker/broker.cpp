@@ -290,6 +290,42 @@ asio::awaitable<Status> Broker::delete_topic(std::string name) {
     co_return finished;
 }
 
+Result<BackupCapture> Broker::capture_backup() {
+    // The shared lock keeps the runtime map stable: a topic's runtime is
+    // registered after the catalog journals it and removed only after its
+    // deletion finishes, both under the exclusive lock.
+    const std::shared_lock lock(topics_mu_);
+    BackupCapture capture;
+    RIVET_ASSIGN_OR_RETURN(capture.catalog, catalog_->capture_snapshot());
+    std::map<std::uint64_t, std::shared_ptr<TopicRuntime>> by_id;
+    for (const auto& [name, runtime] : topics_) {
+        by_id.emplace(runtime->info.id, runtime);
+    }
+    for (const auto& [id, topic] : capture.catalog.state.topics) {
+        if (topic.state != catalog::TopicState::active) {
+            continue;  // the restored server finishes the deletion
+        }
+        const auto it = by_id.find(id);
+        for (std::uint32_t p = 0; p < topic.partitions; ++p) {
+            BackupCapture::Partition part{.topic_id = id, .partition = p, .log = {}};
+            if (it == by_id.end()) {
+                // Journaled but not yet serving: it holds no records, and the
+                // restored server initialises its partitions.
+                capture.partitions.push_back(std::move(part));
+                continue;
+            }
+            Result<storage::PinnedLog> pinned = it->second->partitions.at(p)->log().pin_visible();
+            if (!pinned.ok()) {
+                return make_error(ErrorCode::partition_unavailable, "cannot back up {}/{}: {}",
+                                  topic.name, p, pinned.error().message());
+            }
+            part.log = std::move(pinned).value();
+            capture.partitions.push_back(std::move(part));
+        }
+    }
+    return capture;
+}
+
 Result<TopicDescription> Broker::describe_topic(std::string_view name) const {
     RIVET_ASSIGN_OR_RETURN(const std::shared_ptr<TopicRuntime> runtime, find_runtime(name));
     return describe(*runtime);

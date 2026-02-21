@@ -331,6 +331,20 @@ Status Catalog::snapshot_locked() {
     return {};
 }
 
+Result<Snapshot> Catalog::capture_snapshot() {
+    // Idle pipeline: every entry below the high watermark is applied to
+    // state_, and none is half-applied.
+    const ExclusiveSection exclusive(*this);
+    RIVET_TRY(check_writable());
+    Snapshot snap;
+    {
+        const std::shared_lock lock(state_mu_);
+        snap.state = state_;
+    }
+    snap.applied_offset = log_->offsets().high_watermark;
+    return snap;
+}
+
 std::uint64_t Catalog::incarnation() const {
     const std::shared_lock lock(state_mu_);
     return state_.incarnation;

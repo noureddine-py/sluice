@@ -89,6 +89,23 @@ struct PartitionRecovery {
     std::vector<ProducerBatch> producer_batches{};
 };
 
+// A segment held for copying: `length` bytes of it are part of the pinned
+// view (all of a sealed segment, the visible prefix of the active one).
+struct PinnedSegment {
+    std::shared_ptr<const Segment> segment{};
+    std::uint64_t length = 0;
+    bool sealed = false;
+};
+
+// Every visible record of a partition at one instant, held so that neither
+// retention nor topic deletion can take the bytes away while they are
+// copied: a removed segment stays readable through its open descriptor.
+struct PinnedLog {
+    std::uint64_t log_start_offset = 0;
+    std::uint64_t high_watermark = 0;
+    std::vector<PinnedSegment> segments{};
+};
+
 struct AppendResult {
     std::uint64_t base_offset = 0;
     std::uint32_t record_count = 0;
@@ -166,6 +183,12 @@ class PartitionLog {
     // empty data if it equals the HWM. An offset inside a repair gap
     // (ADR 0006) reads from the first offset after the gap.
     [[nodiscard]] Result<FetchResult> read(std::uint64_t offset, std::uint32_t max_bytes) const;
+
+    // Pins the segments holding [log start, high watermark) as they are now
+    // (online backup). Bytes past the high watermark are never included, so
+    // in fsync mode everything pinned is durable. partition_unavailable if
+    // the partition has failed.
+    [[nodiscard]] Result<PinnedLog> pin_visible() const;
 
     // First visible offset whose record timestamp is >= `timestamp_ms`, or
     // nullopt if every visible record is older.
