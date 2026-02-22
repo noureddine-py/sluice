@@ -232,9 +232,12 @@ TEST_F(SecurityTest, ATopicThePrincipalMayNotDescribeLooksTheSameWhetherOrNotItE
 
 TEST_F(SecurityTest, AnOverQuotaPublishWaitsThenIsThrottled) {
     server::ServerConfig config = test_config();
+    // 100 KiB/s, so every 100 ms a publish spends acknowledging (an fsync on
+    // a loaded machine) refills 10 KiB. The sizes below keep each outcome
+    // clear of the bound by at least 250 ms of such refill.
     config.quotas.publish_bytes_per_second = 100U << 10U;
     config.quotas.publish_burst_bytes = 100U << 10U;
-    config.quotas.max_publish_delay = 800ms;
+    config.quotas.max_publish_delay = 600ms;
     start_server(config);  // development mode: the quota applies to "anonymous"
     create_topic("metered");
     std::unique_ptr<TestClient> client = open_session();
@@ -250,12 +253,14 @@ TEST_F(SecurityTest, AnOverQuotaPublishWaitsThenIsThrottled) {
     const auto [first, first_took] = timed_publish(90U << 10U);
     EXPECT_EQ(first, ErrorCode::ok);
     EXPECT_LT(first_took, 300ms);
-    // The bucket covers only a little of this: delayed, then accepted.
+    // About 400 ms of tokens short (less whatever refilled meanwhile): within
+    // the bound, so delayed, then accepted.
     const auto [second, second_took] = timed_publish(50U << 10U);
     EXPECT_EQ(second, ErrorCode::ok);
-    EXPECT_GE(second_took, 300ms);
-    // About a second away: beyond the bound, so refused at once.
-    const auto [third, third_took] = timed_publish(90U << 10U);
+    EXPECT_GE(second_took, 150ms);
+    // About a second short with the bucket empty: beyond the bound even after
+    // a slow acknowledgement, so refused at once.
+    const auto [third, third_took] = timed_publish(99U << 10U);
     EXPECT_EQ(third, ErrorCode::throttled);
     EXPECT_LT(third_took, 300ms);
 
