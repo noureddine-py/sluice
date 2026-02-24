@@ -14,6 +14,6 @@ add_library(rivet_operations STATIC
   sha256.cpp
   verify.cpp)
 target_link_libraries(rivet_operations
-  PUBLIC rivet_catalog rivet_storage rivet_record rivet_io
+  PUBLIC rivet_broker rivet_catalog rivet_storage rivet_record rivet_io
   PRIVATE OpenSSL::Crypto)
 rivet_set_warnings(rivet_operations)

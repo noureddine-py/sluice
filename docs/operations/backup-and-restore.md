@@ -1,8 +1,14 @@
 # Backup and restore
 
-Rivet 0.1 backs up a data directory **offline**: `rivetd` must be stopped.
-A backup captures exactly the state the server would recover at its next
-start, and a restore reproduces that state in a new directory.
+`rivet-admin backup` backs up a data directory **offline**: `rivetd` must
+be stopped. A backup captures exactly the state the server would recover at
+its next start, and a restore reproduces that state in a new directory.
+
+An **online** backup of a running broker (below) produces the same layout
+and manifest and is verified and restored the same way. It is implemented
+(`operations::backup_live`) but not yet reachable by operators: the server
+request and `rivetctl` command that trigger it are in progress. Until they
+land, take backups offline.
 
 ## Taking a backup
 
@@ -139,10 +145,41 @@ deletion of topics that were being deleted. Topics, their configurations,
 every partition's records (byte for byte, from the same log start offset)
 and committed group positions are those of the source.
 
-## Limits in 0.1
+## Online backup: the live boundary
 
-* **Offline only.** There is no online (hot) backup; the server is
-  unavailable for the duration of a backup.
+An online backup copies a running broker without stopping publishes,
+fetches or offset commits. Its boundary is captured in two steps, in this
+order:
+
+1. **The catalog** (topics, configurations, committed group positions,
+   incarnation) at one instant, with the metadata commit pipeline idle. It
+   is written as a fresh `meta/snapshot` with an empty metadata log starting
+   where the snapshot ends, so the restored server replays nothing.
+2. **Every partition** of every topic active in that catalog, a moment
+   later: the records below its high watermark. Bytes past the high
+   watermark are never copied, so for `fsync` topics everything in the
+   backup was durable; for `os-buffered` topics it was written.
+
+High watermarks only grow, so every committed position in the backup lies
+within the records it holds. Partitions are captured one after another,
+not at one instant together: as everywhere in Rivet, order is defined
+within a partition only. Topic creation, deletion and configuration changes
+wait while the boundary is captured (not while data is copied). The copied
+segments are pinned: if retention or a topic deletion removes them during
+the copy, the backup still reads them in full. A topic deleted after the
+capture is therefore in the backup, as it was at the boundary.
+
+A sealed segment's index is written from the server's memory; the active
+segment is cut at the high watermark and the restored server rebuilds its
+index, as after any restart. A failed partition or catalog makes the backup
+fail rather than omit it. The destination must not exist and must not lie
+inside the data directory; a failed backup leaves a directory without
+`MANIFEST`, which `backup --verify` and `restore` refuse.
+
+## Limits
+
+* **Online backup not yet exposed.** See above; offline backups make the
+  server unavailable for their duration.
 * **Whole directory only.** No per-topic backup or restore, no incremental
   backup, no compression, no encryption.
 * **Same data format.** A backup restores only into a build that reads its

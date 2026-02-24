@@ -9,6 +9,7 @@ rivet_add_gtest(rivet_operations_test
     export_test.cpp
     fixture.cpp
     json_writer_test.cpp
+    live_backup_test.cpp
     manifest_test.cpp
     repair_test.cpp
     verify_test.cpp

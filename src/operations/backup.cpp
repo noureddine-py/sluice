@@ -7,6 +7,7 @@
 
 #include "base/try.hpp"
 #include "catalog/data_directory.hpp"
+#include "catalog/metadata_codec.hpp"
 #include "operations/catalog_reader.hpp"
 #include "operations/sha256.hpp"
 #include "storage/segment.hpp"
@@ -91,6 +92,57 @@ Status sync_layout(io::FileSystem& fs, const fs::path& root, const std::vector<f
     }
     RIVET_TRY(fs.sync_directory(root));
     return fs.sync_directory(root.has_parent_path() ? root.parent_path() : fs::path("."));
+}
+
+// True if `inner` is `outer` or lies below it.
+bool is_within(const fs::path& inner, const fs::path& outer) {
+    const fs::path a = fs::weakly_canonical(fs::absolute(inner));
+    const fs::path b = fs::weakly_canonical(fs::absolute(outer));
+    auto ai = a.begin();
+    for (auto bi = b.begin(); bi != b.end(); ++bi, ++ai) {
+        if (bi->empty()) {
+            continue;
+        }
+        if (ai == a.end() || *ai != *bi) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Writes `contents` as the new file `root / rel`, synced, and records it.
+Status write_new(io::FileSystem& fs, const fs::path& root, const fs::path& rel, ByteSpan contents,
+                 BackupOutcome& out) {
+    RIVET_ASSIGN_OR_RETURN(const auto file, fs.open(root / rel, io::OpenMode::create_exclusive));
+    RIVET_TRY(file->write_at(0, contents));
+    RIVET_TRY(file->sync());
+    RIVET_ASSIGN_OR_RETURN(Sha256 hasher, Sha256::create());
+    RIVET_TRY(hasher.update(contents));
+    RIVET_ASSIGN_OR_RETURN(std::string digest, hasher.finish());
+    out.manifest.files.push_back({contents.size(), std::move(digest), rel.generic_string()});
+    out.bytes += contents.size();
+    return {};
+}
+
+// Copies the pinned prefix of a live segment into the new file `root / rel`.
+Status copy_pinned(io::FileSystem& fs, const fs::path& root, const fs::path& rel,
+                   const storage::PinnedSegment& pinned, BackupOutcome& out) {
+    RIVET_ASSIGN_OR_RETURN(const auto file, fs.open(root / rel, io::OpenMode::create_exclusive));
+    RIVET_ASSIGN_OR_RETURN(Sha256 hasher, Sha256::create());
+    Bytes buf;
+    for (std::uint64_t done = 0; done < pinned.length;) {
+        buf.resize(
+            static_cast<std::size_t>(std::min<std::uint64_t>(kCopyChunk, pinned.length - done)));
+        RIVET_TRY(pinned.segment->read_raw(done, buf));
+        RIVET_TRY(hasher.update(buf));
+        RIVET_TRY(file->write_at(done, buf));
+        done += buf.size();
+    }
+    RIVET_TRY(file->sync());
+    RIVET_ASSIGN_OR_RETURN(std::string digest, hasher.finish());
+    out.manifest.files.push_back({pinned.length, std::move(digest), rel.generic_string()});
+    out.bytes += pinned.length;
+    return {};
 }
 
 std::string format_name() {
@@ -195,6 +247,72 @@ Result<BackupOutcome> backup_data_directory(io::FileSystem& fs, const fs::path& 
     }
     RIVET_ASSIGN_OR_RETURN(const std::string manifest, encode_manifest(m));
     // Last, and atomically: its presence certifies everything above.
+    RIVET_TRY(io::write_file_atomically(fs, dest / kManifestName, as_bytes(manifest)));
+    out.completed = true;
+    return out;
+}
+
+Result<BackupOutcome> backup_live(io::FileSystem& fs, broker::Broker& broker, const fs::path& dest,
+                                  const Clock& clock) {
+    if (is_within(dest, broker.data_directory())) {
+        return make_error(ErrorCode::invalid_argument,
+                          "{} is inside the data directory; a backup must be written elsewhere",
+                          dest.string());
+    }
+    RIVET_ASSIGN_OR_RETURN(const bool dest_exists, fs.exists(dest));
+    if (dest_exists) {
+        return make_error(ErrorCode::already_exists,
+                          "{} already exists; a backup needs a new directory", dest.string());
+    }
+    RIVET_ASSIGN_OR_RETURN(const broker::BackupCapture capture, broker.capture_backup());
+    const catalog::CatalogState& state = capture.catalog.state;
+    const std::uint64_t applied = capture.catalog.applied_offset;
+
+    BackupOutcome out;
+    Manifest& m = out.manifest;
+    for (const auto& [id, topic] : state.topics) {
+        if (topic.state == catalog::TopicState::active) {
+            m.topics.push_back({id, topic.name, topic.partitions, topic.config.durability});
+        }
+    }
+    for (const broker::BackupCapture::Partition& p : capture.partitions) {
+        m.partitions.push_back(
+            {p.topic_id, p.partition, p.log.log_start_offset, p.log.high_watermark});
+    }
+
+    RIVET_TRY(fs.create_directory(dest));
+    const std::vector<fs::path> dirs = layout(m);
+    RIVET_TRY(create_layout(fs, dest, dirs));
+    RIVET_TRY(write_new(fs, dest, "FORMAT", as_bytes(catalog::kFormatMarker), out));
+    // The catalog as one snapshot, and a metadata log that starts where the
+    // snapshot ends: the restored server replays nothing and journals its
+    // new incarnation at `applied`.
+    RIVET_TRY(write_new(fs, dest, "meta/snapshot", catalog::encode_snapshot(capture.catalog), out));
+    RIVET_TRY(write_new(fs, dest, fs::path("meta/log") / storage::segment_file_name(applied),
+                        storage::encode_segment_header(storage::SegmentHeader{
+                            .base_offset = applied, .created_ms = clock.wall_time_ms()}),
+                        out));
+    for (const broker::BackupCapture::Partition& p : capture.partitions) {
+        const fs::path rel =
+            fs::path("topics") / std::to_string(p.topic_id) / std::to_string(p.partition);
+        for (const storage::PinnedSegment& seg : p.log.segments) {
+            const std::uint64_t base = seg.segment->base_offset();
+            RIVET_TRY(copy_pinned(fs, dest, rel / storage::segment_file_name(base), seg, out));
+            if (seg.sealed) {
+                RIVET_TRY(write_new(fs, dest, rel / storage::index_file_name(base),
+                                    seg.segment->encode_index(), out));
+            }
+        }
+    }
+    RIVET_TRY(sync_layout(fs, dest, dirs));
+
+    m.created_ms = clock.wall_time_ms();
+    m.data_format = format_name();
+    m.incarnation = state.incarnation;
+    m.metadata_log_start = applied;
+    m.metadata_log_end = applied;
+    m.snapshot_applied_offset = applied;
+    RIVET_ASSIGN_OR_RETURN(const std::string manifest, encode_manifest(m));
     RIVET_TRY(io::write_file_atomically(fs, dest / kManifestName, as_bytes(manifest)));
     out.completed = true;
     return out;

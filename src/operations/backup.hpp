@@ -2,9 +2,9 @@
 
 // rivet-admin backup and restore (docs/operations/backup-and-restore.md).
 //
-// Backup is offline in 0.1: it holds a shared lock on the data directory's
-// LOCK, so rivetd is not running and nothing changes while files are copied. The boundary is
-// the state startup would recover: FORMAT, the catalog snapshot, the
+// backup_data_directory is offline: it holds a shared lock on the data
+// directory's LOCK, so rivetd is not running and nothing changes while files
+// are copied. The boundary is the state startup would recover: FORMAT, the catalog snapshot, the
 // metadata log and every partition of every active topic, each segment cut
 // at the end recovery keeps (a torn tail is left out). Indexes are derived:
 // one is copied only if it validates against its segment, otherwise startup
@@ -12,6 +12,17 @@
 // copied; the restored server finishes their deletion as the original
 // would. Every file is synced before the manifest is written, atomically and
 // last, so a backup without MANIFEST is incomplete by construction.
+//
+// backup_live copies a running Broker without stopping it. Its boundary is
+// a BackupCapture (broker.hpp): the catalog state at one instant, written as
+// a fresh snapshot with an empty metadata log behind it, and each
+// partition's visible records pinned a moment later, so every committed
+// consumer position lies within the records copied. Pinned segments stay
+// readable even if retention or a topic deletion removes them meanwhile.
+// Sealed segments get their index from memory; the active segment is cut at
+// the high watermark (startup rebuilds its index, as after any restart). The
+// result has the same layout and manifest as an offline backup and is
+// verified and restored the same way.
 //
 // Restore checks the whole backup first, copies it into
 // "<target>.restoring-<random>", renames that to <target>, and writes FORMAT
@@ -24,6 +35,7 @@
 #include <rivet/error.hpp>
 
 #include "base/clock.hpp"
+#include "broker/broker.hpp"
 #include "io/file_system.hpp"
 #include "operations/log_reader.hpp"
 #include "operations/manifest.hpp"
@@ -43,6 +55,15 @@ struct BackupOutcome {
                                                           const std::filesystem::path& source,
                                                           const std::filesystem::path& dest,
                                                           const Clock& clock);
+
+// Errors: `dest` exists (already_exists) or lies inside the broker's data
+// directory (invalid_argument), its parent is missing, the broker cannot be
+// captured (a failed partition: partition_unavailable; a failed catalog:
+// unavailable), or an I/O failure. A failed backup leaves an incomplete
+// directory without MANIFEST, which verify and restore refuse.
+[[nodiscard]] Result<BackupOutcome> backup_live(io::FileSystem& fs, broker::Broker& broker,
+                                                const std::filesystem::path& dest,
+                                                const Clock& clock);
 
 struct BackupCheck {
     std::optional<Manifest> manifest;
