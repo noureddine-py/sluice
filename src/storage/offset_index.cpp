@@ -86,6 +86,19 @@ Bytes OffsetIndex::encode(std::uint32_t segment_size) const {
     return out;
 }
 
+OffsetIndex OffsetIndex::resume(std::uint64_t base_offset, std::uint32_t interval_bytes,
+                                std::span<const IndexEntry> entries) {
+    RIVET_ASSERT(!entries.empty(), "resuming an index needs at least one entry");
+    OffsetIndex index(base_offset, interval_bytes);
+    index.entries_.assign(entries.begin(), entries.end() - 1);
+    // The dropped entry's running maximum already includes its own batch and
+    // everything before it; re-adding that batch cannot raise it.
+    index.max_timestamp_ms_ = entries.back().max_timestamp_ms;
+    // Forces the next on_batch() to add an entry: the re-scanned batch.
+    index.bytes_since_entry_ = interval_bytes;
+    return index;
+}
+
 Result<OffsetIndex> OffsetIndex::decode(ByteSpan data, std::uint64_t base_offset,
                                         std::uint32_t segment_size, std::uint32_t interval_bytes) {
     constexpr ErrorCode kCorrupt = ErrorCode::corrupt_data;

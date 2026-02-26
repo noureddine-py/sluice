@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <rivet/error.hpp>
@@ -62,6 +63,14 @@ class OffsetIndex {
 
     // Serialises the index file for a segment of `segment_size` bytes.
     [[nodiscard]] Bytes encode(std::uint32_t segment_size) const;
+
+    // An index that continues from `entries` (a recovery checkpoint's): the
+    // last entry is dropped and its batch must be the next one passed to
+    // on_batch(), which re-adds it, so scanning resumes at that batch. The
+    // running maximum timestamp carries over. `entries` must be non-empty and
+    // monotonic (decode_recovery_checkpoint checks it).
+    [[nodiscard]] static OffsetIndex resume(std::uint64_t base_offset, std::uint32_t interval_bytes,
+                                            std::span<const IndexEntry> entries);
 
     // Parses and validates an index file. Fails with corrupt_data (or
     // unsupported_format) if anything disagrees: checksums, base offset,

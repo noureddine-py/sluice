@@ -1,6 +1,7 @@
 add_library(rivet_storage STATIC
   offset_index.cpp
   partition_log.cpp
+  recovery_checkpoint.cpp
   repair.cpp
   repair_apply.cpp
   segment.cpp

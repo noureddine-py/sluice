@@ -26,6 +26,7 @@ rivet_add_gtest(rivet_storage_test
   SOURCES
     storage/offset_index_test.cpp
     storage/partition_log_test.cpp
+    storage/recovery_checkpoint_test.cpp
     storage/repair_apply_test.cpp
     storage/repair_plan_test.cpp
     storage/retention_concurrency_test.cpp
