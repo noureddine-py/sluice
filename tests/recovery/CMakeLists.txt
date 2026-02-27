@@ -11,6 +11,7 @@ rivet_add_gtest(rivet_recovery_test
   TIMEOUT 600
   SOURCES
     catalog_faults_test.cpp
+    checkpoint_crash_test.cpp
     data_directory_crash_test.cpp
     partition_log_crash_test.cpp
     partition_log_faults_test.cpp

@@ -163,7 +163,11 @@ On startup each partition is recovered before the server reports ready:
   and the first and last batch boundaries implied by the derived index. A full
   checksum scan of sealed data is the job of `rivet-admin verify` and of the
   fetch path, which validates every batch checksum before serving it.
-* The active (last) segment is scanned batch by batch.
+* The active (last) segment is scanned batch by batch, from the start or,
+  when it has a valid recovery checkpoint (ADR 0007), from the checkpoint's
+  last index entry. The checkpoint records a prefix that was durable when
+  it was written; that prefix must be intact, or the partition fails (it is
+  never truncated as a torn tail).
 * At the first position `P` where a batch cannot be decoded:
   * If the remaining bytes are a **torn tail** — fewer bytes than a batch header,
     a declared length that extends past the end of file, or a checksum failure
@@ -187,8 +191,9 @@ Why a torn tail can be discarded: a batch is acknowledged in `fsync` mode only
 after `fdatasync` succeeds, and a successful `fdatasync` covers every byte of
 the batch. A crash can therefore tear only batches that were never acknowledged
 as durable. The residual risk is media corruption confined to the final
-batches of the active segment, which recovery cannot distinguish from a torn
-write; it would be truncated. For `os-buffered` topics, recovery may also
+batches of the active segment written since its last recovery checkpoint,
+which recovery cannot distinguish from a torn write; it would be truncated.
+Damage to checkpointed batches fails the partition instead. For `os-buffered` topics, recovery may also
 truncate batches that were acknowledged at the `written` level, which is the
 documented loss window.
 

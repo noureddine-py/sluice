@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -81,6 +82,10 @@ struct PartitionRecovery {
     // the number of offsets they skip in total.
     std::size_t gaps = 0;
     std::uint64_t gap_offsets = 0;
+    // The active segment was recovered from its recovery checkpoint (ADR
+    // 0007); bytes of it that recovery scanned either way.
+    bool checkpoint_used = false;
+    std::uint64_t active_scanned_bytes = 0;
     bool created = false;  // the partition had no segments and was initialised
     std::vector<std::string> notes;
     // Producer fields of the batches in the active segment, for rebuilding
@@ -104,6 +109,16 @@ struct PinnedLog {
     std::uint64_t log_start_offset = 0;
     std::uint64_t high_watermark = 0;
     std::vector<PinnedSegment> segments{};
+};
+
+// The prefix of the active segment known to be durable: synced by the last
+// successful sync, by sealing the previous segment, or by recovery.
+struct DurableExtent {
+    std::uint64_t segment_base = 0;
+    std::uint64_t position = kSegmentHeaderSize;  // bytes [0, position) are durable
+    std::uint64_t next_offset = 0;                // the offset after them
+
+    friend bool operator==(const DurableExtent&, const DurableExtent&) = default;
 };
 
 struct AppendResult {
@@ -184,6 +199,16 @@ class PartitionLog {
     // (ADR 0006) reads from the first offset after the gap.
     [[nodiscard]] Result<FetchResult> read(std::uint64_t offset, std::uint32_t max_bytes) const;
 
+    // ---- recovery checkpoints (writer only) ----
+
+    [[nodiscard]] DurableExtent durable_extent() const;
+
+    // Writes the active segment's recovery checkpoint (ADR 0007) covering
+    // its durable extent, with the producer batches among `producers` that
+    // lie inside it. Atomic; a failure is reportable but harmless, since
+    // without a checkpoint recovery scans the segment in full.
+    [[nodiscard]] Status write_checkpoint(std::span<const ProducerBatch> producers);
+
     // Pins the segments holding [log start, high watermark) as they are now
     // (online backup). Bytes past the high watermark are never included, so
     // in fsync mode everything pinned is durable. partition_unavailable if
@@ -214,6 +239,11 @@ class PartitionLog {
     [[nodiscard]] static Status check_continuity(const Segment& previous, const Segment& next,
                                                  PartitionRecovery& recovery);
     [[nodiscard]] Status roll(std::int64_t now_ms);
+    // The checkpoint for `active_base`, if a valid one exists. Removes
+    // checkpoints of other segments and any that fail their checks.
+    [[nodiscard]] Result<std::optional<RecoveryCheckpoint>> load_checkpoint(
+        const std::vector<std::string>& names, std::uint64_t active_base,
+        PartitionRecovery& recovery);
     [[nodiscard]] Status check_healthy() const;
     [[nodiscard]] std::shared_ptr<Segment> active() const;
 
@@ -236,6 +266,7 @@ class PartitionLog {
     std::uint64_t log_end_offset_ = 0;
     // Readable byte limit within the active segment, matching the HWM.
     std::uint64_t active_visible_position_ = kSegmentHeaderSize;
+    DurableExtent durable_{};
     mutable PartitionState state_ = PartitionState::healthy;
     mutable std::string failure_reason_;
 };

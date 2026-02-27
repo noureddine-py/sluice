@@ -26,6 +26,7 @@
 #include "io/file_system.hpp"
 #include "record/batch_format.hpp"
 #include "storage/offset_index.hpp"
+#include "storage/recovery_checkpoint.hpp"
 #include "storage/segment_format.hpp"
 
 namespace rivet::storage {
@@ -45,7 +46,11 @@ struct SegmentRecovery {
     std::string truncation_reason;  // empty unless truncated
     bool index_rebuilt = false;
     bool header_rewritten = false;  // creation of the active segment was interrupted
-    std::string index_error;        // why a stored index was rejected, if it was
+    // The active segment was recovered from a recovery checkpoint (ADR 0007),
+    // and how many bytes recovery scanned.
+    bool checkpoint_used = false;
+    std::uint64_t scanned_bytes = 0;
+    std::string index_error;  // why a stored index was rejected, if it was
     // Active segment only: every surviving batch that carried producer fields,
     // in offset order.
     std::vector<ProducerBatch> producer_batches{};
@@ -81,12 +86,16 @@ class Segment {
         io::FileSystem& fs, const std::filesystem::path& dir, std::uint64_t base_offset,
         const SegmentOptions& options, SegmentRecovery& recovery);
 
-    // Opens the last segment for appending after scanning every batch. Applies
-    // the recovery policy of docs/contracts/delivery.md section 8: a torn tail
-    // is truncated, damage followed by any valid batch is corruption.
+    // Opens the last segment for appending. Applies the recovery policy of
+    // docs/contracts/delivery.md section 8: a torn tail is truncated, damage
+    // followed by any valid batch is corruption. With a `checkpoint` (decoded
+    // for this segment), scanning starts at its last index entry instead of
+    // the first batch; the durable prefix it records must be intact up to
+    // its end, or the segment is corrupt (never truncated).
     [[nodiscard]] static Result<std::shared_ptr<Segment>> open_active(
         io::FileSystem& fs, const std::filesystem::path& dir, std::uint64_t base_offset,
-        std::int64_t now_ms, const SegmentOptions& options, SegmentRecovery& recovery);
+        std::int64_t now_ms, const SegmentOptions& options, SegmentRecovery& recovery,
+        const RecoveryCheckpoint* checkpoint = nullptr);
 
     Segment(Passkey, io::FileSystem& fs, std::filesystem::path dir, std::uint64_t base_offset,
             std::int64_t created_ms, std::unique_ptr<io::File> file, OffsetIndex index,
@@ -142,6 +151,8 @@ class Segment {
     // The index file this segment would write now (storage-format.md, "Index
     // file"). Meaningful for sealed segments, whose index is complete.
     [[nodiscard]] Bytes encode_index() const;
+    // A copy of the in-memory index entries (for recovery checkpoints).
+    [[nodiscard]] std::vector<IndexEntry> index_entries() const;
 
     // Offset of the first record below `end_position` whose timestamp is
     // >= `timestamp_ms`, or nullopt if there is none. Record timestamps need

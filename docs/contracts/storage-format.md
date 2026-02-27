@@ -181,6 +181,31 @@ An index is accepted only if both checksums match, `base_offset` matches,
 monotonic and lies within the segment. The index for the active segment lives
 in memory and is rebuilt by the recovery scan.
 
+## Recovery checkpoint file (`.ckp`)
+
+Derived data for the active segment only (ADR 0007). `<base>.ckp` records a
+prefix of segment `<base>` that was durable when the file was written and
+what a recovery scan of that prefix produces, so startup scans from the
+prefix's last index entry instead of the first batch:
+
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 4 | `magic` = `0x4B435652` (bytes `R V C K`) |
+| 4 | 2 | `format_version` = `1` |
+| 6 | 2 | `flags` = 0 |
+| 8 | 8 | `base_offset` (must match the segment) |
+| 16 | 8 | `durable_size`: bytes `[0, durable_size)` were durable; a batch boundary |
+| 24 | 8 | `next_offset`: the offset after the last batch below `durable_size` |
+| 32 | 4 + 16 × n | index entries below `durable_size`, as in the index file; the first indexes the first batch |
+| … | 4 + 26 × m | producer batches below `next_offset`, in offset order: `u64 producer_id, u16 epoch, u32 base_sequence, u64 base_offset, u32 record_count` |
+| … | 4 | CRC-32C of all preceding bytes |
+
+A checkpoint that is missing, fails its checks, or belongs to a segment
+that is not the active one is removed at startup and the segment scanned in
+full. A valid checkpoint whose prefix the segment does not match (shorter,
+damaged, or ending at another offset) fails the partition: those records
+were durable. Tools never copy checkpoints into backups.
+
 ## Compatibility
 
 Version 1 is the only version. Every versioned header is checked on open, and

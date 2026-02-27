@@ -174,7 +174,8 @@ Result<std::shared_ptr<Segment>> Segment::open_active(io::FileSystem& fs, const 
                                                       std::uint64_t base_offset,
                                                       std::int64_t now_ms,
                                                       const SegmentOptions& options,
-                                                      SegmentRecovery& recovery) {
+                                                      SegmentRecovery& recovery,
+                                                      const RecoveryCheckpoint* checkpoint) {
     const fs::path path = dir / segment_file_name(base_offset);
     RIVET_ASSIGN_OR_RETURN(auto file, fs.open(path, io::OpenMode::read_write));
     RIVET_ASSIGN_OR_RETURN(const std::uint64_t size, file->size());
@@ -216,9 +217,45 @@ Result<std::shared_ptr<Segment>> Segment::open_active(io::FileSystem& fs, const 
     }
 
     OffsetIndex index(base_offset, options.index_interval_bytes);
-    RIVET_ASSIGN_OR_RETURN(const ScanOutcome scan,
-                           scan_batches(*file, size, kSegmentHeaderSize, base_offset, &index,
-                                        &recovery.producer_batches));
+    std::uint64_t scan_from = kSegmentHeaderSize;
+    std::uint64_t scan_offset = base_offset;
+    if (checkpoint != nullptr && !checkpoint->index.empty()) {
+        if (size < checkpoint->durable_size) {
+            return make_error(kCorrupt,
+                              "{}: is {} bytes, shorter than the {} bytes its recovery checkpoint "
+                              "records as durable",
+                              path.string(), size, checkpoint->durable_size);
+        }
+        // The durable prefix from the last checkpointed batch on: it was
+        // synced before the checkpoint was written, so any damage here is
+        // damage to durable records, not a torn write.
+        index = OffsetIndex::resume(base_offset, options.index_interval_bytes, checkpoint->index);
+        const IndexEntry& last = checkpoint->index.back();
+        RIVET_ASSIGN_OR_RETURN(const ScanOutcome prefix,
+                               scan_batches(*file, checkpoint->durable_size, last.position,
+                                            base_offset + last.relative_offset, &index));
+        if (!prefix.invalid_reason.empty()) {
+            return make_error(kCorrupt,
+                              "{}: damage inside the {} bytes its recovery checkpoint records as "
+                              "durable: {}",
+                              path.string(), checkpoint->durable_size, prefix.invalid_reason);
+        }
+        if (prefix.next_offset != checkpoint->next_offset) {
+            return make_error(kCorrupt,
+                              "{}: the durable prefix ends at offset {} but its recovery "
+                              "checkpoint records {}",
+                              path.string(), prefix.next_offset, checkpoint->next_offset);
+        }
+        recovery.checkpoint_used = true;
+        recovery.producer_batches = checkpoint->producers;
+        recovery.scanned_bytes = checkpoint->durable_size - last.position;
+        scan_from = checkpoint->durable_size;
+        scan_offset = checkpoint->next_offset;
+    }
+    RIVET_ASSIGN_OR_RETURN(ScanOutcome scan, scan_batches(*file, size, scan_from, scan_offset,
+                                                          &index, &recovery.producer_batches));
+    recovery.scanned_bytes += scan.end_position - scan_from;
+    scan.max_timestamp_ms = index.max_timestamp_ms();
     if (!scan.invalid_reason.empty()) {
         RIVET_ASSIGN_OR_RETURN(const auto later,
                                find_valid_batch_after(*file, size, scan.end_position));
@@ -319,6 +356,11 @@ Status Segment::write_index() const {
 Bytes Segment::encode_index() const {
     const std::scoped_lock lock(mu_);
     return index_.encode(static_cast<std::uint32_t>(size_));
+}
+
+std::vector<IndexEntry> Segment::index_entries() const {
+    const std::scoped_lock lock(mu_);
+    return index_.entries();
 }
 
 Status Segment::read_raw(std::uint64_t position, MutableByteSpan out) const {

@@ -24,6 +24,7 @@ rivet_add_gtest(rivet_record_test
 rivet_add_gtest(rivet_storage_test
   LABEL unit
   SOURCES
+    storage/checkpoint_recovery_test.cpp
     storage/offset_index_test.cpp
     storage/partition_log_test.cpp
     storage/recovery_checkpoint_test.cpp

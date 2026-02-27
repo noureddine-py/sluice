@@ -78,6 +78,8 @@ Status PartitionLog::recover(PartitionRecovery& recovery) {
             recovery.notes.push_back("removed leftover file " + name);
         } else if (const auto base = parse_segment_file_name(name)) {
             bases.push_back(*base);
+        } else if (parse_checkpoint_file_name(name)) {
+            // Handled once the active segment is known.
         } else if (name.ends_with(kIndexSuffix)) {
             indexes.push_back(name);
         } else {
@@ -103,6 +105,8 @@ Status PartitionLog::recover(PartitionRecovery& recovery) {
         RIVET_ASSIGN_OR_RETURN(auto first,
                                Segment::create(*fs_, dir_, 0, clock_->wall_time_ms(), options));
         RIVET_TRY(fs_->sync_directory(dir_));
+        durable_ =
+            DurableExtent{.segment_base = 0, .position = kSegmentHeaderSize, .next_offset = 0};
         segments_.push_back(std::move(first));
         recovery.created = true;
     } else {
@@ -121,11 +125,16 @@ Status PartitionLog::recover(PartitionRecovery& recovery) {
             }
             segments_.push_back(std::move(seg));
         }
+        RIVET_ASSIGN_OR_RETURN(const std::optional<RecoveryCheckpoint> checkpoint,
+                               load_checkpoint(names, bases.back(), recovery));
         SegmentRecovery active_rec;
         RIVET_ASSIGN_OR_RETURN(
-            auto active, Segment::open_active(*fs_, dir_, bases.back(), clock_->wall_time_ms(),
-                                              options, active_rec));
+            auto active,
+            Segment::open_active(*fs_, dir_, bases.back(), clock_->wall_time_ms(), options,
+                                 active_rec, checkpoint ? &*checkpoint : nullptr));
         recovery.producer_batches = std::move(active_rec.producer_batches);
+        recovery.checkpoint_used = active_rec.checkpoint_used;
+        recovery.active_scanned_bytes = active_rec.scanned_bytes;
         if (!segments_.empty()) {
             RIVET_TRY(check_continuity(*segments_.back(), *active, recovery));
         }
@@ -135,6 +144,19 @@ Status PartitionLog::recover(PartitionRecovery& recovery) {
         // tail durable before exposing it.
         if (config_.durability == Durability::fsync) {
             RIVET_TRY(active->sync());
+            durable_ = DurableExtent{.segment_base = active->base_offset(),
+                                     .position = active->size_bytes(),
+                                     .next_offset = active->next_offset()};
+        } else if (checkpoint && active_rec.checkpoint_used) {
+            // os_buffered: only what the checkpoint recorded is known durable
+            // until the next sync.
+            durable_ = DurableExtent{.segment_base = active->base_offset(),
+                                     .position = checkpoint->durable_size,
+                                     .next_offset = checkpoint->next_offset};
+        } else {
+            durable_ = DurableExtent{.segment_base = active->base_offset(),
+                                     .position = kSegmentHeaderSize,
+                                     .next_offset = active->base_offset()};
         }
         if (active_rec.truncated_bytes > 0) {
             recovery.truncated_bytes += active_rec.truncated_bytes;
@@ -226,7 +248,16 @@ Status PartitionLog::roll(std::int64_t now_ms) {
     }
 
     active_first_append_ms_.reset();
+    // The sealed segment no longer needs its checkpoint; startup would remove
+    // it anyway.
+    if (const fs::path stale = dir_ / checkpoint_file_name(old->base_offset());
+        fs_->exists(stale).value_or(false)) {
+        (void)fs_->remove_file(stale);
+    }
     const std::scoped_lock lock(mu_);
+    durable_ = DurableExtent{.segment_base = created.value()->base_offset(),
+                             .position = kSegmentHeaderSize,
+                             .next_offset = created.value()->base_offset()};
     segments_.push_back(std::move(created).value());
     if (config_.durability == Durability::fsync) {
         // Sealing synced every record of the old segment.
@@ -305,7 +336,80 @@ Status PartitionLog::sync() {
         high_watermark_ = covered_offset;
         active_visible_position_ = covered_position;
     }
+    durable_ = DurableExtent{.segment_base = seg->base_offset(),
+                             .position = covered_position,
+                             .next_offset = covered_offset};
     return {};
+}
+
+DurableExtent PartitionLog::durable_extent() const {
+    const std::scoped_lock lock(mu_);
+    return durable_;
+}
+
+Status PartitionLog::write_checkpoint(std::span<const ProducerBatch> producers) {
+    RIVET_TRY(check_healthy());
+    const std::shared_ptr<Segment> seg = active();
+    const DurableExtent extent = durable_extent();
+    RIVET_ASSERT(extent.segment_base == seg->base_offset(),
+                 "durable extent is of the active segment");
+    RecoveryCheckpoint checkpoint{.base_offset = extent.segment_base,
+                                  .durable_size = extent.position,
+                                  .next_offset = extent.next_offset};
+    for (const IndexEntry& e : seg->index_entries()) {
+        if (e.position < extent.position) {
+            checkpoint.index.push_back(e);
+        }
+    }
+    for (const ProducerBatch& p : producers) {
+        if (p.base_offset >= extent.segment_base && p.base_offset < extent.next_offset
+            && extent.next_offset - p.base_offset >= p.record_count) {
+            checkpoint.producers.push_back(p);
+        }
+    }
+    std::sort(checkpoint.producers.begin(), checkpoint.producers.end(),
+              [](const ProducerBatch& a, const ProducerBatch& b) {
+                  return a.base_offset < b.base_offset;
+              });
+    return io::write_file_atomically(*fs_, dir_ / checkpoint_file_name(extent.segment_base),
+                                     encode_recovery_checkpoint(checkpoint));
+}
+
+Result<std::optional<RecoveryCheckpoint>> PartitionLog::load_checkpoint(
+    const std::vector<std::string>& names, std::uint64_t active_base, PartitionRecovery& recovery) {
+    std::optional<RecoveryCheckpoint> found;
+    bool removed = false;
+    for (const std::string& name : names) {
+        const auto base = parse_checkpoint_file_name(name);
+        if (!base) {
+            continue;
+        }
+        const fs::path path = dir_ / name;
+        if (*base == active_base) {
+            Result<Bytes> bytes = io::read_file(*fs_, path, kMaxCheckpointBytes);
+            Result<RecoveryCheckpoint> decoded =
+                bytes.ok() ? decode_recovery_checkpoint(*bytes, active_base)
+                           : Result<RecoveryCheckpoint>(std::move(bytes).error());
+            if (decoded.ok()) {
+                found = std::move(decoded).value();
+                continue;
+            }
+            if (decoded.code() == ErrorCode::io_error) {
+                return std::move(decoded).error();
+            }
+            recovery.notes.push_back(
+                std::format("ignored recovery checkpoint {}: {}", name, decoded.error().message()));
+        } else {
+            recovery.notes.push_back("removed stale recovery checkpoint " + name);
+        }
+        RIVET_TRY(fs_->remove_file(path));
+        ++recovery.files_removed;
+        removed = true;
+    }
+    if (removed) {
+        RIVET_TRY(fs_->sync_directory(dir_));
+    }
+    return found;
 }
 
 bool PartitionLog::has_unsynced_data() const {
