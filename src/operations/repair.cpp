@@ -16,7 +16,6 @@ namespace {
 
 namespace fs = std::filesystem;
 using storage::PartitionRepairPlan;
-using storage::RepairAction;
 using storage::RepairStep;
 
 // True if `inner` is `outer` or lies below it, comparing normalised

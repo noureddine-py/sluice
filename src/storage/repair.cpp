@@ -510,10 +510,10 @@ Result<PartitionRepairPlan> plan_partition_repair(io::FileSystem& fs, const fs::
             kRepairIntentName, intent.error().message()));
         return plan;
     }
-    if (*intent) {
+    if (std::optional<RepairIntent>& recorded = *intent; recorded.has_value()) {
         plan.interrupted = true;
-        plan.quarantine = (*intent)->quarantine;
-        plan.steps = std::move((*intent)->steps);
+        plan.quarantine = recorded->quarantine;
+        plan.steps = std::move(recorded->steps);
         plan.notes.push_back(std::format(
             "an interrupted repair is pending ({} steps recorded, quarantine {}); applying "
             "finishes it",
