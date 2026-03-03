@@ -255,5 +255,39 @@ TEST_F(SegmentGapTest, RetentionRemovesSegmentsBeforeAGap) {
     EXPECT_EQ(rec.gaps, 0U);
 }
 
+TEST_F(SegmentGapTest, AGapAtTheEndReadsAsEmptyAtTheHighWatermark) {
+    fill(40);
+    // As a repair leaves it when the last records were lost: an empty active
+    // segment beyond the old end, declaring the gap.
+    const std::uint64_t horizon = 170;
+    {
+        auto file =
+            fs_.open(dir_.path() / segment_file_name(horizon), io::OpenMode::create_exclusive);
+        ASSERT_TRUE(file.ok());
+        ASSERT_TRUE((*file)
+                        ->write_at(0, encode_segment_header(SegmentHeader{
+                                          .base_offset = horizon, .flags = kSegmentFlagFollowsGap}))
+                        .ok());
+    }
+    PartitionRecovery rec;
+    auto log = open(&rec);
+    ASSERT_EQ(log->state(), PartitionState::healthy) << log->failure_reason();
+    EXPECT_EQ(log->offsets(), (PartitionOffsets{0, horizon, horizon}));
+    for (const std::uint64_t at : {160U, 165U, 169U}) {
+        const auto r = log->read(at, 300);
+        ASSERT_TRUE(r.ok()) << at << ": " << r.error().to_string();
+        EXPECT_TRUE(r->data.empty());
+        EXPECT_EQ(r->next_offset, horizon) << "the next offset to read is the gap's end";
+    }
+    Bytes batch = make_numbered_batch(0, 2, "after", 5);
+    const auto appended = log->append(batch, test::header_of(batch));
+    ASSERT_TRUE(appended.ok());
+    EXPECT_EQ(appended->base_offset, horizon);
+    ASSERT_TRUE(log->sync().ok());
+    const auto r = log->read(165, 300);
+    ASSERT_TRUE(r.ok());
+    EXPECT_EQ(offsets_in(r->data), (std::vector<std::uint64_t>{170, 171}));
+}
+
 }  // namespace
 }  // namespace rivet::storage

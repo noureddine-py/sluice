@@ -521,6 +521,13 @@ Result<FetchResult> PartitionLog::read(std::uint64_t offset, std::uint32_t max_b
             // changes, and a gap is always followed by a segment.
             seg = *it;
             offset = seg->base_offset();
+            if (offset >= high_watermark_) {
+                // The gap ends the readable log (a repair kept offsets from
+                // being reused with an empty segment): nothing to read yet,
+                // and the next offset to read is the gap's end.
+                out.next_offset = high_watermark_;
+                return out;
+            }
         }
         if (seg == segments_.back()) {
             end_position = active_visible_position_;

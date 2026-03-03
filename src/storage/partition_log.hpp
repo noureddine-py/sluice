@@ -196,7 +196,8 @@ class PartitionLog {
     // `max_bytes` (at least one batch is returned when any is available).
     // offset_out_of_range if `offset` is below the log start or above the HWM;
     // empty data if it equals the HWM. An offset inside a repair gap
-    // (ADR 0006) reads from the first offset after the gap.
+    // (ADR 0006) reads from the first offset after the gap; if the gap ends
+    // at the HWM the data is empty and next_offset is the HWM.
     [[nodiscard]] Result<FetchResult> read(std::uint64_t offset, std::uint32_t max_bytes) const;
 
     // ---- recovery checkpoints (writer only) ----

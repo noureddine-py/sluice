@@ -13,6 +13,8 @@
 
 #include "observability/metrics.hpp"
 #include "record/batch_builder.hpp"
+#include "storage/recovery_checkpoint.hpp"
+#include "storage/segment.hpp"
 #include "support/batches.hpp"
 #include "support/temp_dir.hpp"
 
@@ -309,6 +311,48 @@ TEST_F(BrokerTest, DeduplicationStateSurvivesRestartWithinTheActiveSegment) {
     EXPECT_EQ(retry->base_offset, 2U) << "recognised from the recovered active segment";
     EXPECT_EQ(fetch("idem", 0, 0)->high_watermark, 4U);
     EXPECT_TRUE(run(broker_->publish("idem", 0, producer_batch(id, 2, 1))).ok());
+}
+
+TEST_F(BrokerTest, ALongPollInsideATrailingRepairGapWaitsForTheNextRecord) {
+    create("gapped", 1);
+    ASSERT_TRUE(run(broker_->publish("gapped", 0, make_numbered_batch(0, 4))).ok());
+    broker_->shutdown();
+    broker_.reset();
+    // A repair lost offsets 4..9 at the end and keeps them from being reused
+    // with an empty segment at 10 (ADR 0006).
+    const std::filesystem::path partition = tmp_ / "data" / "topics" / "1" / "0";
+    std::filesystem::remove(partition / storage::checkpoint_file_name(0));
+    {
+        auto file = io::posix_file_system().open(partition / storage::segment_file_name(10),
+                                                 io::OpenMode::create_exclusive);
+        ASSERT_TRUE(file.ok()) << file.error().to_string();
+        ASSERT_TRUE(
+            (*file)
+                ->write_at(0, storage::encode_segment_header(storage::SegmentHeader{
+                                  .base_offset = 10, .flags = storage::kSegmentFlagFollowsGap}))
+                .ok());
+    }
+    reopen();
+    ASSERT_EQ(broker_->describe_topic("gapped")->partitions[0].offsets.high_watermark, 10U);
+
+    auto waiting = spawn(broker_->fetch("gapped", 0, 6, 1U << 20U, 5s, 1U << 24U));
+    EXPECT_EQ(waiting.wait_for(200ms), std::future_status::timeout);
+    // Parked on the notifier the whole time: a fetch that spun, re-reading
+    // the empty gap until its deadline, would be registered only for an
+    // instant per pass.
+    obs::MetricsRegistry registry;
+    registry.add_collector([this](obs::MetricsWriter& w) { broker_->collect_metrics(w); });
+    for (int i = 0; i < 20; ++i) {
+        EXPECT_NE(
+            registry.render_prometheus().find("rivet_topic_parked_fetches{topic=\"gapped\"} 1\n"),
+            std::string::npos)
+            << "sample " << i;
+        std::this_thread::sleep_for(5ms);
+    }
+    ASSERT_TRUE(run(broker_->publish("gapped", 0, make_numbered_batch(0, 1))).ok());
+    const Result<FetchResult> fetched = waiting.get();
+    ASSERT_TRUE(fetched.ok()) << fetched.error().to_string();
+    EXPECT_EQ(test::offsets_in(fetched->batches), (std::vector<std::uint64_t>{10}));
 }
 
 // Publishes started in order on one executor (as a connection issues them)

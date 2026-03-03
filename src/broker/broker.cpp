@@ -415,6 +415,10 @@ asio::awaitable<Result<FetchResult>> Broker::fetch(std::string topic, std::uint3
         }
 
         // Long poll: wait for the HWM to pass `offset` or for the deadline.
+        // An offset in a repair gap that ends at the HWM reads as empty with
+        // next_offset at the gap's end; wait from there, or this loop would
+        // spin until the deadline.
+        const std::uint64_t wait_from = std::max(offset, read->next_offset);
         // The registration is removed on every path, including destruction
         // of this coroutine, because the notifier would otherwise keep a
         // timer bound to the caller's executor alive.
@@ -423,7 +427,7 @@ asio::awaitable<Result<FetchResult>> Broker::fetch(std::string topic, std::uint3
             DataNotifier* notifier;
             DataNotifier::Registration entry;
             ~Registration() { notifier->remove(entry); }
-        } const registration{&worker->notifier(), worker->notifier().add(offset, timer)};
+        } const registration{&worker->notifier(), worker->notifier().add(wait_from, timer)};
         // A cancellation that arrived while the read ran on the pool was not
         // delivered to any operation, but the state records it.
         if ((co_await asio::this_coro::cancellation_state).cancelled()
@@ -432,7 +436,7 @@ asio::awaitable<Result<FetchResult>> Broker::fetch(std::string topic, std::uint3
         }
         // Re-check after registering so a notification that raced with the
         // registration cannot be missed.
-        if (worker->log().offsets().high_watermark <= offset
+        if (worker->log().offsets().high_watermark <= wait_from
             && worker->log().state() == storage::PartitionState::healthy) {
             asio::error_code ec;
             co_await timer->async_wait(asio::redirect_error(asio::use_awaitable, ec));
