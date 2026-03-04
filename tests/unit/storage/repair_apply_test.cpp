@@ -323,5 +323,74 @@ TEST_F(RepairApplyTest, RelativeQuarantineIsRefused) {
     EXPECT_FALSE(fs::exists(dir_ / kRepairIntentName));
 }
 
+// Recovery checkpoints (ADR 0007): startup refuses an active segment whose
+// checkpointed prefix is damaged or missing, so repair must handle both, and
+// keep the log from reusing offsets the checkpoint recorded as durable.
+class RepairCheckpointTest : public RepairApplyTest {
+  protected:
+    // An active segment of at least three batches with a checkpoint at its end.
+    // fsync mode: recovery syncs the active segment, so all of it is durable
+    // (an os_buffered partition has no durable extent until its next sync).
+    std::uint64_t checkpointed() {
+        config_.durability = Durability::fsync;
+        fill(30);
+        const std::uint64_t end = top_up_active(3);
+        auto log = open();
+        EXPECT_TRUE(log->write_checkpoint({}).ok());
+        EXPECT_TRUE(fs::exists(dir_ / checkpoint_file_name(bases().back())));
+        return end;
+    }
+};
+
+TEST_F(RepairCheckpointTest, DamageInsideTheCheckpointedPrefix) {
+    const std::uint64_t end = checkpointed();
+    const std::uint64_t active = bases().back();
+    const auto batches = batches_of(segment(active));
+    flip(segment(active), batches.back().position + batches.back().length - 2);
+    EXPECT_EQ(open()->state(), PartitionState::failed) << "startup refuses it";
+
+    const PartitionRepairPlan p = plan();
+    ASSERT_TRUE(p.needed());
+    EXPECT_EQ(p.log_end, end) << "the checkpointed offsets are not reused";
+    const std::vector<std::uint64_t> served = repair_and_check();
+    EXPECT_EQ(served, without(range(0, end), batches.back().base_offset, end));
+    EXPECT_FALSE(fs::exists(dir_ / checkpoint_file_name(active)));
+}
+
+TEST_F(RepairCheckpointTest, SegmentShorterThanItsCheckpointedPrefix) {
+    const std::uint64_t end = checkpointed();
+    const std::uint64_t active = bases().back();
+    const auto batches = batches_of(segment(active));
+    fs::resize_file(segment(active), batches[1].position + 5);  // mid-batch
+    EXPECT_EQ(open()->state(), PartitionState::failed);
+
+    const PartitionRepairPlan p = plan();
+    ASSERT_TRUE(p.needed());
+    EXPECT_EQ(p.log_end, end);
+    EXPECT_EQ(repair_and_check(), without(range(0, end), batches[1].base_offset, end));
+}
+
+TEST_F(RepairCheckpointTest, ACheckpointThatDisagreesWithTheSegmentIsRemoved) {
+    checkpointed();
+    const std::uint64_t active = bases().back();
+    const fs::path ckp = dir_ / checkpoint_file_name(active);
+    // Valid by itself, but its prefix ends one byte past a batch boundary.
+    auto decoded = decode_recovery_checkpoint(read_bytes(ckp), active);
+    ASSERT_TRUE(decoded.ok());
+    ++decoded->durable_size;
+    write_bytes(ckp, encode_recovery_checkpoint(*decoded));
+    EXPECT_EQ(open()->state(), PartitionState::failed);
+
+    const PartitionRepairPlan p = plan();
+    ASSERT_EQ(p.steps.size(), 1U) << "only the checkpoint goes";
+    EXPECT_EQ(p.steps[0].action, RepairAction::remove_index);
+    EXPECT_TRUE(p.gaps.empty());
+    snapshot();
+    ASSERT_TRUE(apply_partition_repair(fs_, dir_, p, quarantine_).ok());
+    EXPECT_FALSE(fs::exists(ckp));
+    auto log = open();
+    EXPECT_EQ(log->state(), PartitionState::healthy) << log->failure_reason();
+}
+
 }  // namespace
 }  // namespace rivet::storage

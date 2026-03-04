@@ -132,8 +132,13 @@ class Applier {
                 return truncate(step);
             case RepairAction::remove_segment:
                 return remove_if_present(segment(step.target));
-            case RepairAction::remove_index:
-                return remove_if_present(dir_ / index_file_name(step.target));
+            case RepairAction::remove_index: {
+                RIVET_ASSIGN_OR_RETURN(const bool index,
+                                       remove_if_present(dir_ / index_file_name(step.target)));
+                RIVET_ASSIGN_OR_RETURN(const bool checkpoint,
+                                       remove_if_present(dir_ / checkpoint_file_name(step.target)));
+                return index || checkpoint;
+            }
         }
         return make_error(ErrorCode::internal, "unknown repair action");
     }

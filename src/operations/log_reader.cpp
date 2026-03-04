@@ -7,6 +7,7 @@
 #include "base/crc32c.hpp"
 #include "base/try.hpp"
 #include "storage/offset_index.hpp"
+#include "storage/recovery_checkpoint.hpp"
 #include "storage/repair.hpp"
 #include "storage/segment.hpp"
 
@@ -323,6 +324,7 @@ Result<PartitionScan> scan_partition(io::FileSystem& fs, const fs::path& root,
 
     std::vector<std::uint64_t> bases;
     std::vector<std::uint64_t> index_bases;
+    std::vector<std::uint64_t> checkpoint_bases;
     for (const std::string& name : *names) {
         const fs::path path = rel_dir / name;
         if (name == storage::kRepairIntentName) {
@@ -339,6 +341,8 @@ Result<PartitionScan> scan_partition(io::FileSystem& fs, const fs::path& root,
             bases.push_back(*base);
         } else if (const auto idx = parse_index_file_name(name)) {
             index_bases.push_back(*idx);
+        } else if (const auto ckp = storage::parse_checkpoint_file_name(name)) {
+            checkpoint_bases.push_back(*ckp);
         } else {
             findings.push_back({Severity::warning, rel(path), "unknown file; startup ignores it"});
         }
@@ -348,6 +352,29 @@ Result<PartitionScan> scan_partition(io::FileSystem& fs, const fs::path& root,
         if (!std::binary_search(bases.begin(), bases.end(), b)) {
             findings.push_back({Severity::warning, rel(rel_dir / storage::index_file_name(b)),
                                 "index without a segment; startup removes it"});
+        }
+    }
+    // The active segment's recovery checkpoint (ADR 0007), read with the
+    // storage codec: startup trusts what it records as durable, so damage
+    // there would fail the partition rather than be truncated.
+    std::optional<storage::RecoveryCheckpoint> checkpoint;
+    for (const std::uint64_t b : checkpoint_bases) {
+        const fs::path path = rel_dir / storage::checkpoint_file_name(b);
+        if (bases.empty() || b != bases.back()) {
+            findings.push_back({Severity::warning, rel(path),
+                                "recovery checkpoint of a segment that is not the active one; "
+                                "startup removes it"});
+            continue;
+        }
+        RIVET_ASSIGN_OR_RETURN(const Bytes bytes,
+                               io::read_file(fs, root / path, storage::kMaxCheckpointBytes));
+        Result<storage::RecoveryCheckpoint> decoded = storage::decode_recovery_checkpoint(bytes, b);
+        if (!decoded.ok()) {
+            findings.push_back({Severity::warning, rel(path),
+                                "recovery checkpoint is invalid (" + decoded.error().message()
+                                    + "); startup removes it and scans the segment in full"});
+        } else if (!decoded->index.empty()) {
+            checkpoint = std::move(decoded).value();
         }
     }
     if (bases.empty()) {
@@ -428,6 +455,55 @@ Result<PartitionScan> scan_partition(io::FileSystem& fs, const fs::path& root,
                                  scan.header_problem, scan.file_size),
                      0});
             }
+        } else if (checkpoint && scan.file_size < checkpoint->durable_size) {
+            findings.push_back(
+                {Severity::error, rel(seg_rel),
+                 std::format("active segment is {} bytes, shorter than the {} bytes its recovery "
+                             "checkpoint records as durable; the partition would fail at startup",
+                             scan.file_size, checkpoint->durable_size)});
+            out.recovers = false;
+        } else if (checkpoint && damage_at && *damage_at < checkpoint->index.back().position) {
+            // Startup resumes from the last checkpointed batch and never
+            // scans this far back; the fetch path finds it.
+            findings.push_back(
+                {Severity::error, rel(seg_rel),
+                 std::format("damage before the last batch the recovery checkpoint indexes "
+                             "(position {}): {}; startup does not scan it, so the partition "
+                             "starts and fails when the damaged batch is read",
+                             checkpoint->index.back().position, scan.damage),
+                 damage_at});
+        } else if (checkpoint && damage_at && *damage_at < checkpoint->durable_size
+                   && !scan.valid_batch_after) {
+            findings.push_back(
+                {Severity::error, rel(seg_rel),
+                 std::format("damage inside the {} bytes the recovery checkpoint records as "
+                             "durable: {}; the partition would fail at startup",
+                             checkpoint->durable_size, scan.damage),
+                 damage_at});
+            out.recovers = false;
+        } else if (checkpoint && damage_at && *damage_at < checkpoint->durable_size) {
+            findings.push_back(
+                {Severity::error, rel(seg_rel),
+                 std::format("mid-log corruption: {}; a valid batch follows at position {}; "
+                             "the partition would fail at startup",
+                             scan.damage, *scan.valid_batch_after),
+                 damage_at});
+            out.recovers = false;
+        } else if (checkpoint
+                   && !std::any_of(scan.batch_starts.begin(), scan.batch_starts.end(),
+                                   [&](const SegmentScan::BatchStart& b) {
+                                       return b.position == checkpoint->durable_size
+                                              && b.base_offset == checkpoint->next_offset;
+                                   })
+                   && !(scan.valid_end == checkpoint->durable_size
+                        && scan.next_offset == checkpoint->next_offset)) {
+            findings.push_back(
+                {Severity::error, rel(seg_rel),
+                 std::format("the recovery checkpoint records offsets up to {} as durable at "
+                             "position {}, which the segment does not match; the partition would "
+                             "fail at startup",
+                             checkpoint->next_offset, checkpoint->durable_size)});
+            out.recovers = false;
         } else if (!scan.damage.empty()) {
             if (scan.valid_batch_after) {
                 findings.push_back(

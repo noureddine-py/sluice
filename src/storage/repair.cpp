@@ -37,6 +37,14 @@ struct SegmentAnalysis {
     // The segment is left to startup unchanged: an active segment with no
     // valid data that startup re-creates, or one with only a torn tail.
     bool startup_recreates = false;
+    // Active segment only: its valid recovery checkpoint (ADR 0007), a torn
+    // tail startup would truncate, an offset the repaired log must reach
+    // because the checkpoint recorded it as durable, and whether the
+    // checkpoint disagrees with the segment and must go.
+    std::optional<RecoveryCheckpoint> checkpoint{};
+    std::optional<ByteRange> torn_tail{};
+    std::optional<std::uint64_t> horizon{};
+    bool remove_checkpoint = false;
 };
 
 // One segment of the repaired partition, in offset order.
@@ -134,7 +142,21 @@ Status analyze_batches(const io::File& file, SegmentAnalysis& seg, std::uint64_t
         // offsets; then the extent of the loss cannot be known.
         RIVET_ASSIGN_OR_RETURN(const std::optional<FoundBatch> stale,
                                find_batch_after(file, seg.size, at));
+        if (!stale && seg.checkpoint && at < seg.checkpoint->durable_size) {
+            // Synced before the checkpoint was written: not a torn write, and
+            // startup refuses the partition. The records up to the
+            // checkpoint's offset were durable, so the log must reach it.
+            seg.damage.push_back(RepairDamage{
+                .segment = seg.base,
+                .bytes = {at, seg.size},
+                .reason = std::format("{} (inside the {} bytes the recovery checkpoint records as "
+                                      "durable)",
+                                      out.invalid_reason, seg.checkpoint->durable_size)});
+            seg.horizon = seg.checkpoint->next_offset;
+            return {};
+        }
         if (!stale) {
+            seg.torn_tail = ByteRange{at, seg.size};
             notes.push_back(
                 std::format("{}: torn tail of {} bytes at position {}; startup truncates it ({})",
                             name, seg.size - at, at, out.invalid_reason));
@@ -148,6 +170,63 @@ Status analyze_batches(const io::File& file, SegmentAnalysis& seg, std::uint64_t
     }
 }
 
+// The active segment's recovery checkpoint if it is valid and covers any
+// batch; startup removes an invalid one and ignores an empty one.
+Result<std::optional<RecoveryCheckpoint>> load_checkpoint(io::FileSystem& fs, const fs::path& dir,
+                                                          std::uint64_t base) {
+    const fs::path path = dir / checkpoint_file_name(base);
+    RIVET_ASSIGN_OR_RETURN(const bool exists, fs.exists(path));
+    if (!exists) {
+        return std::optional<RecoveryCheckpoint>();
+    }
+    RIVET_ASSIGN_OR_RETURN(const Bytes bytes, io::read_file(fs, path, kMaxCheckpointBytes));
+    Result<RecoveryCheckpoint> decoded = decode_recovery_checkpoint(bytes, base);
+    if (!decoded.ok() || decoded->index.empty()) {
+        return std::optional<RecoveryCheckpoint>();
+    }
+    return std::optional<RecoveryCheckpoint>(std::move(decoded).value());
+}
+
+// After the active segment has been analysed: a segment shorter than its
+// checkpoint's durable prefix lost durable records (the log must still reach
+// the checkpoint's offset), and a checkpoint whose prefix does not end on a
+// batch boundary at the recorded offset makes startup fail and must be
+// removed.
+Status check_checkpoint(const io::File& file, SegmentAnalysis& seg,
+                        std::vector<std::string>& notes) {
+    if (!seg.checkpoint || seg.horizon) {
+        return {};  // none, or already handled as damage inside its prefix
+    }
+    const RecoveryCheckpoint& c = *seg.checkpoint;
+    const std::string name = segment_file_name(seg.base);
+    if (seg.size < c.durable_size) {
+        seg.horizon = c.next_offset;
+        seg.remove_checkpoint = true;
+        notes.push_back(std::format(
+            "{}: is {} bytes, shorter than the {} bytes its recovery checkpoint records as "
+            "durable; offsets up to {} must not be reused",
+            name, seg.size, c.durable_size, c.next_offset));
+        return {};
+    }
+    bool boundary = std::any_of(seg.runs.begin(), seg.runs.end(), [&](const Run& run) {
+        return run.bytes.end == c.durable_size && run.next == c.next_offset;
+    });
+    if (!boundary) {
+        RIVET_ASSIGN_OR_RETURN(const std::optional<BatchHeader> at,
+                               valid_batch_at(file, seg.size, c.durable_size));
+        boundary = at && at->base_offset == c.next_offset;
+    }
+    if (!boundary) {
+        seg.remove_checkpoint = true;
+        seg.horizon = c.next_offset;
+        notes.push_back(std::format(
+            "{}: its recovery checkpoint (offset {} at position {}) does not match the segment; "
+            "it is removed so startup scans in full",
+            name, c.next_offset, c.durable_size));
+    }
+    return {};
+}
+
 Result<SegmentAnalysis> analyze_segment(io::FileSystem& fs, const fs::path& dir, std::uint64_t base,
                                         bool last, std::vector<std::string>& unrepairable,
                                         std::vector<std::string>& notes) {
@@ -155,6 +234,9 @@ Result<SegmentAnalysis> analyze_segment(io::FileSystem& fs, const fs::path& dir,
     SegmentAnalysis seg{.base = base, .last = last};
     RIVET_ASSIGN_OR_RETURN(const auto file, fs.open(dir / name, io::OpenMode::read_only));
     RIVET_ASSIGN_OR_RETURN(seg.size, file->size());
+    if (last) {
+        RIVET_ASSIGN_OR_RETURN(seg.checkpoint, load_checkpoint(fs, dir, base));
+    }
     if (seg.size > kMaxSegmentBytes + record::BatchLimits::kMaxBatchBytesCap) {
         unrepairable.push_back(std::format("{}: size {} exceeds the format limit", name, seg.size));
         return seg;
@@ -210,6 +292,7 @@ Result<SegmentAnalysis> analyze_segment(io::FileSystem& fs, const fs::path& dir,
         return seg;
     }
     RIVET_TRY(analyze_batches(*file, seg, kSegmentHeaderSize, base, unrepairable, notes));
+    RIVET_TRY(check_checkpoint(*file, seg, notes));
     return seg;
 }
 
@@ -222,9 +305,45 @@ std::string range_text(std::uint64_t begin, std::uint64_t end) {
 Status assemble(io::FileSystem& fs, const fs::path& dir,
                 const std::vector<SegmentAnalysis>& segments, const std::vector<std::string>& names,
                 PartitionRepairPlan& plan) {
+    // Derived files (index, recovery checkpoint) that a changed segment
+    // must not keep.
     const auto has_index = [&](std::uint64_t base) {
-        return std::find(names.begin(), names.end(), index_file_name(base)) != names.end();
+        return std::find(names.begin(), names.end(), index_file_name(base)) != names.end()
+               || std::find(names.begin(), names.end(), checkpoint_file_name(base)) != names.end();
     };
+    // Offsets never go backwards: the repaired log must reach past every
+    // offset the old one held or a checkpoint recorded as durable.
+    std::uint64_t horizon = 0;
+    for (const SegmentAnalysis& seg : segments) {
+        horizon = std::max({horizon, seg.base, seg.horizon.value_or(0)});
+        for (const Run& run : seg.runs) {
+            horizon = std::max(horizon, run.next);
+        }
+    }
+    // If an empty segment will follow the last one, the last one becomes
+    // sealed: a torn tail startup would have truncated, or an unusable
+    // active segment startup would have re-created, must be cut now.
+    std::vector<SegmentAnalysis> adjusted(segments.begin(), segments.end());
+    {
+        SegmentAnalysis& last = adjusted.back();
+        const std::uint64_t last_next = last.runs.empty() ? last.base : last.runs.back().next;
+        if (horizon > last_next) {
+            if (last.startup_recreates) {
+                last.startup_recreates = false;
+                last.runs.clear();
+                last.damage.push_back(RepairDamage{
+                    .segment = last.base,
+                    .bytes = {0, last.size},
+                    .reason = "active segment without valid data, followed by the segment that "
+                              "keeps offsets from going backwards"});
+            } else if (last.torn_tail) {
+                last.damage.push_back(
+                    RepairDamage{.segment = last.base,
+                                 .bytes = *last.torn_tail,
+                                 .reason = "torn tail of a segment that the repair seals"});
+            }
+        }
+    }
     std::vector<RepairStep> quarantines;
     std::vector<RepairStep> creates;
     std::vector<RepairStep> replacements;  // create_segment with target == source
@@ -241,11 +360,11 @@ Status assemble(io::FileSystem& fs, const fs::path& dir,
     std::vector<CreateRef> create_refs;
 
     std::map<std::uint64_t, bool> existing_names;
-    for (const SegmentAnalysis& seg : segments) {
+    for (const SegmentAnalysis& seg : adjusted) {
         existing_names[seg.base] = true;
     }
 
-    for (const SegmentAnalysis& seg : segments) {
+    for (const SegmentAnalysis& seg : adjusted) {
         // Unchanged: nothing damaged and the batches form one run (a forward
         // jump in offsets inside a segment splits it even without damage).
         if (seg.startup_recreates
@@ -253,6 +372,10 @@ Status assemble(io::FileSystem& fs, const fs::path& dir,
             const std::uint64_t next = seg.runs.empty() ? seg.base : seg.runs.back().next;
             pieces.push_back(Piece{
                 .base = seg.base, .next = next, .existing = true, .existing_header = seg.header});
+            if (seg.remove_checkpoint) {
+                index_removals.push_back(
+                    RepairStep{.action = RepairAction::remove_index, .target = seg.base});
+            }
             continue;
         }
         RIVET_ASSIGN_OR_RETURN(const auto file,
@@ -342,16 +465,6 @@ Status assemble(io::FileSystem& fs, const fs::path& dir,
         }
     }
 
-    // Offsets never go backwards: if the repaired partition would end before
-    // an offset the old one had reached, an empty segment there keeps the
-    // next assigned offset past everything that ever existed.
-    std::uint64_t horizon = 0;
-    for (const SegmentAnalysis& seg : segments) {
-        horizon = std::max(horizon, seg.base);
-        for (const Run& run : seg.runs) {
-            horizon = std::max(horizon, run.next);
-        }
-    }
     if (pieces.empty() || pieces.back().next < horizon) {
         create_refs.push_back(CreateRef{.replacement = false, .index = creates.size()});
         creates.push_back(RepairStep{.action = RepairAction::create_segment,
@@ -480,8 +593,10 @@ std::string describe(const RepairStep& step) {
         case RepairAction::remove_segment:
             return std::format("remove {}", target);
         case RepairAction::remove_index:
-            return std::format("remove the stale index {} (a fresh one is written at the end)",
-                               index_file_name(step.target));
+            return std::format(
+                "remove the stale index and recovery checkpoint of {} (a fresh index is written "
+                "at the end)",
+                target);
     }
     return "unknown step";
 }

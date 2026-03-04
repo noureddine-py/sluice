@@ -14,6 +14,7 @@
 #include "record/batch_format.hpp"
 #include "storage/offset_index.hpp"
 #include "storage/partition_log.hpp"
+#include "storage/recovery_checkpoint.hpp"
 #include "storage/repair.hpp"
 #include "storage/segment.hpp"
 #include "support/manual_clock.hpp"
@@ -398,6 +399,85 @@ TEST_F(VerifyTest, APendingRepairIsAnError) {
     ASSERT_NE(f, nullptr) << render_text(report);
     EXPECT_EQ(f->severity, Severity::error);
     EXPECT_FALSE(report.partitions.front().recovers);
+}
+
+// Writes a recovery checkpoint for the active segment of `dir` the way the
+// partition worker does (ADR 0007): fsync recovery makes it all durable.
+void checkpoint_partition(const fs::path& dir, std::uint32_t index_interval_bytes = 4096) {
+    test::ManualClock clock;
+    storage::PartitionRecovery recovery;
+    auto log = storage::PartitionLog::open(
+        io::posix_file_system(), dir,
+        {.segment_bytes = 1024, .index_interval_bytes = index_interval_bytes}, clock, recovery);
+    ASSERT_TRUE(log.ok()) << log.error().to_string();
+    ASSERT_TRUE((*log)->write_checkpoint({}).ok());
+}
+
+TEST_F(VerifyTest, AValidRecoveryCheckpointIsClean) {
+    checkpoint_partition(orders0());
+    const auto segments = test::segment_files(orders0());
+    ASSERT_TRUE(
+        fs::exists(orders0() / storage::checkpoint_file_name(test::segment_base(segments.back()))));
+    const VerifyReport report = verify();
+    EXPECT_TRUE(report.clean()) << render_text(report);
+}
+
+TEST_F(VerifyTest, DamageInsideTheCheckpointedPrefixIsAnError) {
+    checkpoint_partition(orders0());
+    const fs::path active = test::segment_files(orders0()).back();
+    const std::vector<std::uint64_t> positions = batch_positions(active);
+    ASSERT_FALSE(positions.empty());
+    // The last batch: without the checkpoint this would be a torn tail.
+    flip_byte(active, fs::file_size(active) - 2);
+    const VerifyReport report = verify();
+    const Finding* f = find(report, "inside the");
+    ASSERT_NE(f, nullptr) << render_text(report);
+    EXPECT_EQ(f->severity, Severity::error);
+    EXPECT_THAT(f->message, HasSubstr("records as durable"));
+    EXPECT_FALSE(report.partitions.front().recovers);
+}
+
+TEST_F(VerifyTest, AStaleOrDamagedCheckpointIsAWarning) {
+    checkpoint_partition(orders0());
+    const auto segments = test::segment_files(orders0());
+    const fs::path active_ckp =
+        orders0() / storage::checkpoint_file_name(test::segment_base(segments.back()));
+    fs::copy_file(active_ckp,
+                  orders0() / storage::checkpoint_file_name(test::segment_base(segments[0])));
+    flip_byte(active_ckp, 12);
+    const VerifyReport report = verify();
+    const Finding* stale = find(report, "not the active one");
+    const Finding* invalid = find(report, "recovery checkpoint is invalid");
+    ASSERT_NE(stale, nullptr) << render_text(report);
+    ASSERT_NE(invalid, nullptr) << render_text(report);
+    EXPECT_EQ(stale->severity, Severity::warning);
+    EXPECT_EQ(invalid->severity, Severity::warning);
+    EXPECT_TRUE(report.partitions.front().recovers);
+}
+
+TEST_F(VerifyTest, DamageBeforeTheLastCheckpointedBatchIsFoundOnRead) {
+    // A small index interval: every batch of the active segment is indexed,
+    // so startup resumes from its last batch.
+    checkpoint_partition(orders0(), 64);
+    const fs::path active = test::segment_files(orders0()).back();
+    const std::vector<std::uint64_t> positions = batch_positions(active);
+    ASSERT_GE(positions.size(), 2U);
+    flip_byte(active, positions[0] + 70);
+    const VerifyReport report = verify();
+    const Finding* f = find(report, "startup does not scan it");
+    ASSERT_NE(f, nullptr) << render_text(report);
+    EXPECT_EQ(f->severity, Severity::error);
+    EXPECT_TRUE(report.partitions.front().recovers) << "startup itself succeeds";
+
+    // As the finding says: the partition opens, and the read finds it.
+    test::ManualClock clock;
+    storage::PartitionRecovery recovery;
+    auto log =
+        storage::PartitionLog::open(fs_, orders0(), {.segment_bytes = 1024}, clock, recovery);
+    ASSERT_TRUE(log.ok());
+    ASSERT_EQ((*log)->state(), storage::PartitionState::healthy);
+    EXPECT_EQ((*log)->read(test::segment_base(active), 1U << 16U).code(), ErrorCode::corrupt_data);
+    EXPECT_EQ((*log)->state(), storage::PartitionState::failed);
 }
 
 }  // namespace

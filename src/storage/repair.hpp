@@ -75,7 +75,8 @@ enum class RepairAction : std::uint8_t {
     truncate = 4,
     // Delete segment `target` (its damaged bytes were quarantined first).
     remove_segment = 5,
-    // Delete the index of segment `target`; startup rebuilds it.
+    // Delete the derived files of segment `target` (index, recovery
+    // checkpoint); a fresh index is written at the end.
     remove_index = 6,
 };
 

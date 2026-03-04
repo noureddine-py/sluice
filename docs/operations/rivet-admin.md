@@ -65,6 +65,13 @@ refuse or fail, without doing it:
   corruption, where a valid batch follows the damage); sealed-segment
   indexes (missing, rejected, or passing their checksums while pointing at
   the wrong batches: startup rebuilds all three);
+* the active segment against its recovery checkpoint (ADR 0007), as startup
+  judges it: damage inside the prefix the checkpoint records as durable, a
+  segment shorter than that prefix, or a prefix that does not end on the
+  recorded batch boundary would fail the partition (**error**, where without
+  a checkpoint the same damage at the end would be a torn tail); a damaged
+  checkpoint, or one for a segment that is no longer active, is a
+  **warning** (startup removes it);
 * around them: topic directories unknown to the catalog, `trash/` entries,
   `*.deleted` and `*.tmp` leftovers, unknown files.
 
@@ -170,8 +177,14 @@ still repaired.
 (including several damaged ranges in one segment), damage running to the
 end of a sealed segment, a damaged segment header (rewritten without loss
 when the batches behind it are intact), junk bytes between valid batches
-(removed without losing records), and missing segment files (declared as a
-gap). Damage at the very start of a partition moves its log start offset
+(removed without losing records), missing segment files (declared as a
+gap), and an active segment that startup refuses because of its recovery
+checkpoint: damage inside the checkpointed prefix is cut out like any other
+damage, a segment shorter than the prefix is accepted as it is, and a
+checkpoint that does not match the segment is removed. In the first two
+cases the offsets up to the checkpoint's end were durable, so the repaired
+log continues after them (an empty segment there declares the gap) rather
+than assigning them again. Damage at the very start of a partition moves its log start offset
 forward instead: consumers positioned before it get `offset_out_of_range`
 and apply their reset policy.
 
