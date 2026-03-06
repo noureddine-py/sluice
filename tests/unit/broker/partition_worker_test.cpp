@@ -1,5 +1,6 @@
 #include "broker/partition_worker.hpp"
 
+#include <filesystem>
 #include <future>
 #include <set>
 
@@ -186,6 +187,51 @@ TEST_F(PartitionWorkerTest, MaintenanceAppliesRetention) {
     EXPECT_EQ(w->log().segment_count(), segments - report.segments_removed);
     EXPECT_GT(w->log().offsets().log_start_offset, 0U);
     close(w, ErrorCode::unavailable);
+}
+
+TEST_F(PartitionWorkerTest, MaintenanceCheckpointsOnceEnoughDurableBytesAccumulate) {
+    options_.checkpoint_bytes = 2048;
+    auto w = make_worker();
+    const std::filesystem::path checkpoint = dir_.path() / storage::checkpoint_file_name(0);
+    ASSERT_TRUE(run(append(w, 3)).ok());
+    EXPECT_FALSE(run(w->run_maintenance()).checkpoint_written) << "not enough bytes yet";
+    EXPECT_FALSE(std::filesystem::exists(checkpoint));
+    for (int i = 0; i < 40; ++i) {
+        ASSERT_TRUE(run(append(w, 3)).ok());
+    }
+    const MaintenanceReport report = run(w->run_maintenance());
+    EXPECT_TRUE(report.checkpoint_written) << ::testing::PrintToString(report.errors);
+    EXPECT_TRUE(std::filesystem::exists(checkpoint));
+    EXPECT_EQ(w->counters().checkpoints_written.load(), 1U);
+    EXPECT_FALSE(run(w->run_maintenance()).checkpoint_written) << "nothing new since";
+    close(w, ErrorCode::unavailable);
+}
+
+TEST_F(PartitionWorkerTest, OrderlyCloseCheckpointsWhateverIsNew) {
+    options_.checkpoint_bytes = 1U << 30U;  // never reached by maintenance
+    auto w = make_worker();
+    ASSERT_TRUE(run(append(w, 3)).ok());
+    close(w, ErrorCode::unavailable);
+    EXPECT_EQ(w->counters().checkpoints_written.load(), 1U);
+    EXPECT_TRUE(std::filesystem::exists(dir_.path() / storage::checkpoint_file_name(0)));
+}
+
+TEST_F(PartitionWorkerTest, ADeletedTopicIsNotCheckpointed) {
+    auto w = make_worker();
+    ASSERT_TRUE(run(append(w, 3)).ok());
+    close(w, ErrorCode::topic_deleted);
+    EXPECT_EQ(w->counters().checkpoints_written.load(), 0U);
+}
+
+TEST_F(PartitionWorkerTest, CheckpointsCanBeDisabled) {
+    options_.checkpoint_bytes = 0;
+    auto w = make_worker();
+    for (int i = 0; i < 40; ++i) {
+        ASSERT_TRUE(run(append(w, 3)).ok());
+    }
+    EXPECT_FALSE(run(w->run_maintenance()).checkpoint_written);
+    close(w, ErrorCode::unavailable);
+    EXPECT_FALSE(std::filesystem::exists(dir_.path() / storage::checkpoint_file_name(0)));
 }
 
 }  // namespace

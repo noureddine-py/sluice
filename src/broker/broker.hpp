@@ -80,6 +80,10 @@ struct BrokerRecovery {
     catalog::CatalogRecovery catalog{};
     std::size_t partitions_opened = 0;
     std::size_t partitions_failed = 0;
+    // Active segments recovered from a recovery checkpoint (ADR 0007), and
+    // the bytes of active segments recovery scanned in total.
+    std::size_t partitions_from_checkpoint = 0;
+    std::uint64_t active_bytes_scanned = 0;
     std::vector<std::string> notes{};  // per-partition recovery events
 };
 

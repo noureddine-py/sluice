@@ -57,6 +57,10 @@ class ProducerStateTable {
     // Rebuilds from the producer batches found by recovery, in offset order.
     void rebuild(std::span<const storage::ProducerBatch> batches, MonoTime now);
 
+    // Every batch the table holds, as recovery would present it, in offset
+    // order: the deduplication state a recovery checkpoint records.
+    [[nodiscard]] std::vector<storage::ProducerBatch> batches() const;
+
     // Forgets producers idle for longer than idle_expiry; returns how many.
     std::size_t expire(MonoTime now);
 

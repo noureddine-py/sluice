@@ -99,6 +99,8 @@ Status Broker::recover(BrokerRecovery& recovery) {
         RIVET_ASSIGN_OR_RETURN(std::shared_ptr<TopicRuntime> runtime, opening[i].get());
         recovery.partitions_opened += reports[i]->partitions_opened;
         recovery.partitions_failed += reports[i]->partitions_failed;
+        recovery.partitions_from_checkpoint += reports[i]->partitions_from_checkpoint;
+        recovery.active_bytes_scanned += reports[i]->active_bytes_scanned;
         recovery.notes.insert(recovery.notes.end(), reports[i]->notes.begin(),
                               reports[i]->notes.end());
         const std::unique_lock lock(topics_mu_);
@@ -131,6 +133,8 @@ Result<std::shared_ptr<Broker::TopicRuntime>> Broker::open_topic(const catalog::
             if (log->state() == storage::PartitionState::failed) {
                 ++recovery->partitions_failed;
             }
+            recovery->partitions_from_checkpoint += rec.checkpoint_used ? 1 : 0;
+            recovery->active_bytes_scanned += rec.active_scanned_bytes;
             for (const std::string& note : rec.notes) {
                 recovery->notes.push_back(std::format("{}/{}: {}", info.name, p, note));
             }
@@ -582,7 +586,8 @@ void Broker::collect_metrics(obs::MetricsWriter& out) const {
     struct TopicTotals {
         double size = 0, failed = 0, pending_appends = 0, pending_bytes = 0, parked = 0,
                acks_durable = 0, acks_written = 0, append_errors = 0, syncs = 0, sync_failures = 0,
-               retention_segments = 0, retention_bytes = 0;
+               retention_segments = 0, retention_bytes = 0, checkpoints = 0,
+               checkpoint_failures = 0;
     };
     std::map<std::string, TopicTotals> totals;
     std::map<std::uint64_t, std::pair<std::string, std::vector<std::uint64_t>>> hwms;
@@ -613,6 +618,8 @@ void Broker::collect_metrics(obs::MetricsWriter& out) const {
                 t.sync_failures += relaxed(c.sync_failures);
                 t.retention_segments += relaxed(c.retention_segments_removed);
                 t.retention_bytes += relaxed(c.retention_bytes_removed);
+                t.checkpoints += relaxed(c.checkpoints_written);
+                t.checkpoint_failures += relaxed(c.checkpoint_failures);
                 partition_hwms.push_back(log.offsets().high_watermark);
             }
         }
@@ -653,6 +660,11 @@ void Broker::collect_metrics(obs::MetricsWriter& out) const {
          &TopicTotals::retention_segments);
     each("rivet_retention_bytes_removed_total", "Bytes removed by retention", true,
          &TopicTotals::retention_bytes);
+    each("rivet_storage_recovery_checkpoints_total",
+         "Recovery checkpoints written for active segments", true, &TopicTotals::checkpoints);
+    each("rivet_storage_recovery_checkpoint_failures_total",
+         "Recovery checkpoints that could not be written (startup then scans in full)", true,
+         &TopicTotals::checkpoint_failures);
 
     // Consumer lag: per (group, topic), the sum over committed partitions of
     // high watermark minus committed position.

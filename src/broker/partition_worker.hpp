@@ -61,6 +61,10 @@ struct PartitionWorkerOptions {
     std::chrono::milliseconds os_buffered_sync_interval{1000};
     // How often time-based rolling and retention run.
     std::chrono::milliseconds maintenance_interval{10'000};
+    // Write the active segment's recovery checkpoint (ADR 0007) once its
+    // durable extent has grown by this many bytes since the last one, checked
+    // at each maintenance pass, and on an orderly close. 0 disables them.
+    std::uint64_t checkpoint_bytes = 8ULL << 20U;
     storage::RetentionPolicy retention;
     ProducerLimits producers{};
 };
@@ -76,11 +80,14 @@ struct PartitionCounters {
     std::atomic<std::uint64_t> retention_segments_removed{0};
     std::atomic<std::uint64_t> retention_bytes_removed{0};
     std::atomic<std::uint64_t> duplicates{0};
+    std::atomic<std::uint64_t> checkpoints_written{0};
+    std::atomic<std::uint64_t> checkpoint_failures{0};
 };
 
 struct MaintenanceReport {
     std::size_t segments_removed = 0;
     std::uint64_t bytes_removed = 0;
+    bool checkpoint_written = false;
     std::vector<std::string> errors;
 };
 
@@ -160,6 +167,10 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
     [[nodiscard]] asio::awaitable<Status> wait_for_next_sync();
     [[nodiscard]] asio::awaitable<void> background_loop();
     [[nodiscard]] Error closed_error() const;
+    // On the strand: writes a recovery checkpoint if the durable extent grew
+    // by checkpoint_bytes since the last one (any growth when `closing`).
+    // Returns whether one was written; failures are counted and reported.
+    bool maybe_checkpoint(bool closing, std::vector<std::string>* errors);
 
     std::unique_ptr<storage::PartitionLog> log_;
     Executor pool_;
@@ -185,6 +196,7 @@ class PartitionWorker : public std::enable_shared_from_this<PartitionWorker> {
     std::string sync_error_;
     bool closed_ = false;
     ProducerStateTable producers_;
+    std::optional<storage::DurableExtent> last_checkpoint_;
     ErrorCode close_reason_ = ErrorCode::unavailable;
 };
 

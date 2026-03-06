@@ -43,6 +43,7 @@ struct DaemonSettings {
     std::uint64_t storage_threads = 0;
     std::chrono::milliseconds os_buffered_sync_interval{};
     std::chrono::milliseconds maintenance_interval{};
+    std::uint64_t recovery_checkpoint_bytes = 0;
     std::uint64_t snapshot_after_bytes = 0;
     std::uint64_t max_pending_appends_per_partition = 0;
     std::uint64_t max_pending_bytes_per_partition = 0;

@@ -93,6 +93,24 @@ void ProducerStateTable::rebuild(std::span<const storage::ProducerBatch> batches
     }
 }
 
+std::vector<storage::ProducerBatch> ProducerStateTable::batches() const {
+    std::vector<storage::ProducerBatch> out;
+    for (const auto& [id, producer] : producers_) {
+        for (const Entry& e : producer.window) {
+            out.push_back(storage::ProducerBatch{.producer = {.producer_id = id,
+                                                              .producer_epoch = producer.epoch,
+                                                              .base_sequence = e.sequence},
+                                                 .base_offset = e.base_offset,
+                                                 .record_count = e.record_count});
+        }
+    }
+    std::sort(out.begin(), out.end(),
+              [](const storage::ProducerBatch& a, const storage::ProducerBatch& b) {
+                  return a.base_offset < b.base_offset;
+              });
+    return out;
+}
+
 std::size_t ProducerStateTable::expire(MonoTime now) {
     return std::erase_if(producers_, [&](const auto& kv) {
         return now - kv.second.last_used > limits_.idle_expiry;

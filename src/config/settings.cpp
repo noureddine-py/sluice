@@ -87,6 +87,11 @@ const std::array kOptions = {
            "crash."},
     Option{"storage.maintenance_interval", Kind::duration, &DaemonSettings::maintenance_interval,
            "10s", 100, 3'600'000, "", "How often segment rolling and retention run."},
+    Option{"storage.recovery_checkpoint_bytes", Kind::size,
+           &DaemonSettings::recovery_checkpoint_bytes, "8MiB", 0, 1 * GiB, "",
+           "Durable bytes appended to a partition's active segment between recovery checkpoints, "
+           "which bound how much of it startup scans after a crash (checked every "
+           "maintenance_interval; also written on shutdown). 0 disables them."},
     Option{"storage.snapshot_after_bytes", Kind::size, &DaemonSettings::snapshot_after_bytes,
            "8MiB", 64 * KiB, 1 * GiB, "",
            "Metadata-log volume after which the catalog snapshots and compacts."},

@@ -259,7 +259,33 @@ asio::awaitable<MaintenanceReport> PartitionWorker::run_maintenance() {
     } else {
         report.errors.push_back(removed.error().to_string());
     }
+    report.checkpoint_written = maybe_checkpoint(false, &report.errors);
     co_return report;
+}
+
+bool PartitionWorker::maybe_checkpoint(bool closing, std::vector<std::string>* errors) {
+    if (options_.checkpoint_bytes == 0 || log_->state() == storage::PartitionState::failed) {
+        return false;
+    }
+    const storage::DurableExtent extent = log_->durable_extent();
+    const bool same_segment =
+        last_checkpoint_ && last_checkpoint_->segment_base == extent.segment_base;
+    const std::uint64_t grown =
+        extent.position - (same_segment ? last_checkpoint_->position : storage::kSegmentHeaderSize);
+    if (grown == 0 || (!closing && grown < options_.checkpoint_bytes)) {
+        return false;
+    }
+    if (Status written = log_->write_checkpoint(producers_.batches()); !written.ok()) {
+        // Harmless for correctness: recovery then scans the segment in full.
+        counters_.checkpoint_failures.fetch_add(1, std::memory_order_relaxed);
+        if (errors != nullptr) {
+            errors->push_back("recovery checkpoint: " + written.error().to_string());
+        }
+        return false;
+    }
+    last_checkpoint_ = extent;
+    counters_.checkpoints_written.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 void PartitionWorker::set_retention(const storage::RetentionPolicy& retention) {
@@ -276,8 +302,12 @@ asio::awaitable<void> PartitionWorker::close(ErrorCode reason) {
     // An orderly shutdown makes os_buffered data durable before closing, and
     // completes any fsync appends still waiting for their sync. A deleted
     // topic's data is about to be removed, so it is not synced.
-    if (reason == ErrorCode::unavailable && log_->has_unsynced_data()) {
-        run_sync();
+    if (reason == ErrorCode::unavailable) {
+        if (log_->has_unsynced_data()) {
+            run_sync();
+        }
+        // So the next start scans almost nothing of the active segment.
+        (void)maybe_checkpoint(true, nullptr);
     }
     closed_ = true;
     close_reason_ = reason;

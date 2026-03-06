@@ -33,6 +33,7 @@ Sizes take `B`, `KiB`, `MiB`, `GiB`; durations take `ms`, `s`, `m`, `h`,
 | `storage_threads` | integer | `4` | 1 – 256 | Threads for blocking disk work (appends, syncs, reads, retention). |
 | `os_buffered_sync_interval` | duration | `1s` | 10ms – 1h | Background sync period for os-buffered topics: their maximum loss window on an OS crash. |
 | `maintenance_interval` | duration | `10s` | 100ms – 1h | How often segment rolling and retention run. |
+| `recovery_checkpoint_bytes` | size | `8MiB` | 0 – 1GiB | Durable bytes appended to a partition's active segment between recovery checkpoints, which bound how much of it startup scans after a crash (checked every maintenance_interval; also written on shutdown). 0 disables them. |
 | `snapshot_after_bytes` | size | `8MiB` | 64KiB – 1GiB | Metadata-log volume after which the catalog snapshots and compacts. |
 | `max_pending_appends_per_partition` | integer | `1024` | 1 – 1000000 | Appends queued per partition before publishes fail with resource_exhausted. |
 | `max_pending_bytes_per_partition` | size | `128MiB` | 1MiB – 16GiB | Batch bytes queued per partition before publishes fail with resource_exhausted. |

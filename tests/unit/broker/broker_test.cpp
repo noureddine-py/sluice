@@ -1,7 +1,9 @@
 #include "broker/broker.hpp"
 
 #include <chrono>
+#include <filesystem>
 #include <future>
+#include <thread>
 
 #include <asio/bind_cancellation_slot.hpp>
 #include <asio/cancellation_signal.hpp>
@@ -311,6 +313,35 @@ TEST_F(BrokerTest, DeduplicationStateSurvivesRestartWithinTheActiveSegment) {
     EXPECT_EQ(retry->base_offset, 2U) << "recognised from the recovered active segment";
     EXPECT_EQ(fetch("idem", 0, 0)->high_watermark, 4U);
     EXPECT_TRUE(run(broker_->publish("idem", 0, producer_batch(id, 2, 1))).ok());
+}
+
+TEST_F(BrokerTest, ACleanRestartScansAlmostNothingOfTheActiveSegments) {
+    create("big", 2);
+    for (int i = 0; i < 200; ++i) {
+        ASSERT_TRUE(run(broker_->publish("big", static_cast<std::uint32_t>(i % 2),
+                                         make_numbered_batch(0, 20, std::string(40, 'x'))))
+                        .ok());
+    }
+    reopen();
+    EXPECT_EQ(recovery_.partitions_from_checkpoint, 2U);
+    // At most one index interval and one batch per partition.
+    EXPECT_LE(recovery_.active_bytes_scanned, 2U * (4096U + 2048U));
+    EXPECT_EQ(fetch("big", 0, 0)->high_watermark, 2000U);
+    EXPECT_EQ(fetch("big", 1, 0)->high_watermark, 2000U);
+}
+
+TEST_F(BrokerTest, DeduplicationStateSurvivesRestartThroughTheCheckpoint) {
+    create("idem", 1);
+    const std::uint64_t id = broker_->init_producer().producer_id;
+    for (std::uint32_t seq = 0; seq < 3; ++seq) {
+        ASSERT_TRUE(run(broker_->publish("idem", 0, producer_batch(id, seq, 2))).ok());
+    }
+    reopen();
+    ASSERT_EQ(recovery_.partitions_from_checkpoint, 1U) << "the clean shutdown checkpointed";
+    const auto retry = run(broker_->publish("idem", 0, producer_batch(id, 2, 2)));
+    ASSERT_TRUE(retry.ok()) << retry.error().to_string();
+    EXPECT_EQ(retry->base_offset, 4U) << "recognised from the checkpointed producer state";
+    EXPECT_EQ(fetch("idem", 0, 0)->high_watermark, 6U);
 }
 
 TEST_F(BrokerTest, ALongPollInsideATrailingRepairGapWaitsForTheNextRecord) {

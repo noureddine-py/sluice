@@ -31,6 +31,7 @@ broker::BrokerConfig broker_config_from(const config::DaemonSettings& s) {
     c.partition.max_pending_bytes = s.max_pending_bytes_per_partition;
     c.partition.os_buffered_sync_interval = s.os_buffered_sync_interval;
     c.partition.maintenance_interval = s.maintenance_interval;
+    c.partition.checkpoint_bytes = s.recovery_checkpoint_bytes;
     c.record_limits.max_value_bytes = static_cast<std::uint32_t>(s.max_record_value_bytes);
     c.record_limits.max_key_bytes = static_cast<std::uint32_t>(s.max_record_key_bytes);
     c.record_limits.max_headers = static_cast<std::uint32_t>(s.max_headers_per_record);
@@ -241,7 +242,10 @@ Status Daemon::start_components(const Clock& clock) {
         obs::log_warn("partition_recovery_note", {{"note", note}});
     }
     obs::log_info("partitions_recovered",
-                  {{"opened", recovery.partitions_opened}, {"failed", recovery.partitions_failed}});
+                  {{"opened", recovery.partitions_opened},
+                   {"failed", recovery.partitions_failed},
+                   {"from_checkpoint", recovery.partitions_from_checkpoint},
+                   {"active_bytes_scanned", recovery.active_bytes_scanned}});
     broker_->start();
 
     RIVET_TRY(start_security(clock));
