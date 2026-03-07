@@ -116,6 +116,7 @@ asio::awaitable<void> FaultProxy::pump(std::shared_ptr<Link> link, bool to_serve
             co_return;
         }
         if (!to_server && drop_responses_.load()) {
+            dropped_.fetch_add(n);
             continue;
         }
         co_await asio::async_write(to, asio::buffer(buffer.data(), n),

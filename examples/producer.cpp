@@ -6,7 +6,9 @@
 // COUNT payments (default 100) keyed by account, so that all payments of one
 // account land in one partition in the order they were sent, and waits for
 // every acknowledgement. Each payment's value is its amount; a header carries
-// an event id that downstream consumers can deduplicate on.
+// an event id that downstream consumers can deduplicate on. The producer is
+// idempotent: a batch whose acknowledgement is lost with the connection is
+// sent again and stored once.
 
 #include <chrono>
 #include <cstdio>
@@ -64,7 +66,8 @@ int main(int argc, char** argv) {
 
     rivet::Result<rivet::Producer> producer = rivet::Producer::create(
         client, rivet::ProducerOptions{.linger = std::chrono::milliseconds(10),
-                                       .compression = rivet::Compression::zstd});
+                                       .compression = rivet::Compression::zstd,
+                                       .idempotent = true});
     if (!producer) {
         std::fprintf(stderr, "cannot connect: %s\n", producer.error().to_string().c_str());
         return 1;

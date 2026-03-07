@@ -65,7 +65,19 @@ enum class Retry : std::uint8_t {
     // It changes state. Re-queued only while it has never been written;
     // fails with not_sent if never written, outcome_unknown otherwise.
     once,
+    // It changes state, but the server recognises a repeat and answers it
+    // without applying it again (a deduplicating producer's batch,
+    // delivery.md section 7). Re-sent after a lost connection like `safe`,
+    // in its original order; fails like `once` when its deadline passes or
+    // the client closes.
+    idempotent,
 };
+
+// Whether a request may be written again after it may have reached the
+// server.
+[[nodiscard]] constexpr bool resendable(Retry retry) noexcept {
+    return retry != Retry::once;
+}
 
 // A successful response: the frame payload and where its body starts.
 struct Reply {

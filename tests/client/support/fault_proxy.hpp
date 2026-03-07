@@ -45,6 +45,8 @@ class FaultProxy {
 
     // Bytes forwarded from clients to the server so far.
     [[nodiscard]] std::size_t bytes_to_server() const noexcept { return to_server_.load(); }
+    // Bytes from the server thrown away by drop_responses() so far.
+    [[nodiscard]] std::size_t bytes_dropped() const noexcept { return dropped_.load(); }
 
   private:
     struct Link;
@@ -60,6 +62,7 @@ class FaultProxy {
     std::uint16_t port_ = 0;
     std::atomic<bool> drop_responses_{false};
     std::atomic<std::size_t> to_server_{0};
+    std::atomic<std::size_t> dropped_{0};
     std::vector<std::weak_ptr<Link>> links_;  // proxy thread only
     std::thread thread_;
 };

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <condition_variable>
-#include <deque>
+#include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -19,6 +20,7 @@
 #include "client/core.hpp"
 #include "client/wire.hpp"
 #include "protocol/partition_messages.hpp"
+#include "protocol/producer_messages.hpp"
 #include "protocol/topic_messages.hpp"
 #include "record/batch_builder.hpp"
 
@@ -47,6 +49,14 @@ constexpr std::size_t kMaxCachedTopics = 10'000;
 // length prefix to the batch.
 constexpr std::size_t kPublishOverhead = 2 + 4 + 4;
 
+// The server remembers the last 5 batches of each producer per partition
+// (delivery.md section 7). With at most that many in flight per partition,
+// every batch re-sent after a lost connection is still in the window.
+constexpr std::size_t kMaxIdempotentInFlight = 5;
+
+// Wait before asking again for a producer identity after a failed attempt.
+constexpr std::chrono::milliseconds kRenewRetryDelay{200};
+
 template <typename Predicate>
 bool wait_until(std::condition_variable& cv, std::unique_lock<std::mutex>& lock, Deadline deadline,
                 Predicate predicate) {
@@ -70,10 +80,12 @@ class Producer::Impl {
           options_(options),
           codec_(options.compression == Compression::zstd ? record::Compression::zstd
                                                           : record::Compression::none),
-          linger_timer_(core_.io()) {
+          linger_timer_(core_.io()),
+          renew_timer_(core_.io()) {
         core_.on_shutdown([this] {
             io_closed_ = true;
             linger_timer_.cancel();
+            renew_timer_.cancel();
         });
     }
 
@@ -82,7 +94,8 @@ class Producer::Impl {
     // Joins the I/O thread before any member its handlers use is destroyed.
     ~Impl() { core_.close(); }
 
-    [[nodiscard]] Status connect() { return core_.connect(); }
+    // Connects and, for an idempotent producer, obtains its identity.
+    [[nodiscard]] Status connect();
 
     std::future<Result<RecordMetadata>> send(std::string_view topic,
                                              std::optional<std::uint32_t> partition, Record record);
@@ -111,14 +124,35 @@ class Producer::Impl {
         Deadline delivery = Deadline::never();
     };
 
+    // A batch whose records are final. It is encoded when it is handed to
+    // the connection, because only then is its sequence number known.
     struct Sealed {
         std::string topic;
         std::uint32_t partition = 0;
-        Bytes batch;
+        record::BatchBuilder builder;
         std::vector<Promise> promises;
         std::size_t bytes = 0;
         std::uint64_t first_record = 0;
         Deadline delivery = Deadline::never();
+        // Set for an idempotent producer when the batch is handed over.
+        std::optional<record::ProducerInfo> producer{};
+        std::uint64_t identity = 0;  // the identity generation it was stamped with
+    };
+
+    // The identity the server handed out (InitProducer). A new one is
+    // obtained after any batch fails for good, because the failed batch
+    // leaves its partition's sequence in an unknown state; the generation
+    // counts identities.
+    struct Identity {
+        std::uint64_t producer_id = 0;
+        std::uint16_t producer_epoch = 0;
+        std::uint64_t generation = 0;
+    };
+
+    struct Sequence {
+        std::uint64_t generation = 0;  // the identity `next` belongs to
+        std::uint32_t next = 0;
+        std::size_t in_flight = 0;
     };
 
     [[nodiscard]] Result<TopicMeta> topic_meta(std::string_view topic, Deadline deadline);
@@ -128,18 +162,20 @@ class Producer::Impl {
     void submit(Sealed batch);
     void complete(Sealed& batch, Result<client::Reply> reply);
     void on_linger();
+    void renew_identity();
 
     client::Core core_;
     const ProducerOptions options_;
     const record::Compression codec_;
     asio::steady_timer linger_timer_;  // I/O thread only
+    asio::steady_timer renew_timer_;   // I/O thread only
     bool io_closed_ = false;           // I/O thread only
 
     mutable std::mutex mu_;
     std::condition_variable space_;  // buffer space freed, or closed
     std::condition_variable idle_;   // a batch completed
     std::map<Key, OpenBatch> open_;
-    std::deque<Sealed> ready_;
+    std::list<Sealed> ready_;  // in seal order
     std::size_t in_flight_ = 0;
     std::size_t buffered_bytes_ = 0;
     std::size_t buffered_records_ = 0;
@@ -151,7 +187,26 @@ class Producer::Impl {
     bool linger_scheduled_ = false;  // the linger timer is armed or about to be
     std::map<std::string, TopicMeta, std::less<>> topics_;
     std::map<std::string, std::uint32_t, std::less<>> sticky_;
+    // Idempotent producers only.
+    std::optional<Identity> identity_;
+    bool renewing_ = false;  // a new identity has been asked for
+    std::map<Key, Sequence> sequences_;
 };
+
+Status Producer::Impl::connect() {
+    RIVET_TRY(core_.connect());
+    if (!options_.idempotent) {
+        return {};
+    }
+    RIVET_ASSIGN_OR_RETURN(
+        const protocol::InitProducerResponse init,
+        client::call_message(core_, protocol::InitProducerRequest{},
+                             Deadline::after(core_.options().request_timeout), Retry::safe));
+    std::scoped_lock lock(mu_);
+    identity_ = Identity{
+        .producer_id = init.producer_id, .producer_epoch = init.producer_epoch, .generation = 1};
+    return {};
+}
 
 Result<Producer::Impl::TopicMeta> Producer::Impl::topic_meta(std::string_view topic,
                                                              Deadline deadline) {
@@ -295,7 +350,7 @@ void Producer::Impl::seal_locked(std::map<Key, OpenBatch>::iterator it) {
         }
         ready_.push_back(Sealed{.topic = topic,
                                 .partition = partition,
-                                .batch = open.builder.finish(),
+                                .builder = std::move(open.builder),
                                 .promises = std::move(open.promises),
                                 .bytes = open.bytes,
                                 .first_record = open.first_record,
@@ -315,36 +370,90 @@ void Producer::Impl::release_locked(std::size_t bytes, std::size_t records,
 
 void Producer::Impl::drain() {
     std::vector<Sealed> batches;
+    std::vector<Promise> expired;
     {
         std::scoped_lock lock(mu_);
-        while (!ready_.empty() && in_flight_ < options_.max_in_flight_batches) {
-            batches.push_back(std::move(ready_.front()));
-            ready_.pop_front();
+        // Partitions whose next batch must wait; later batches of a blocked
+        // partition wait behind it, so each partition keeps its order.
+        std::set<Key> blocked;
+        for (auto it = ready_.begin();
+             it != ready_.end() && in_flight_ < options_.max_in_flight_batches;) {
+            if (it->delivery.expired()) {
+                release_locked(it->bytes, it->promises.size(), it->first_record);
+                for (Promise& p : it->promises) {
+                    expired.push_back(std::move(p));
+                }
+                it = ready_.erase(it);
+                continue;
+            }
+            Key key{it->topic, it->partition};
+            if (blocked.contains(key)) {
+                ++it;
+                continue;
+            }
+            if (identity_) {
+                if (renewing_) {
+                    break;  // every partition waits for the new identity
+                }
+                Sequence& sequence = sequences_[key];
+                if (sequence.generation != identity_->generation) {
+                    sequence.generation = identity_->generation;
+                    sequence.next = 0;  // a new identity starts every partition at 0
+                }
+                if (sequence.in_flight >= kMaxIdempotentInFlight) {
+                    blocked.insert(std::move(key));
+                    ++it;
+                    continue;
+                }
+                it->producer = record::ProducerInfo{.producer_id = identity_->producer_id,
+                                                    .producer_epoch = identity_->producer_epoch,
+                                                    .base_sequence = sequence.next};
+                it->identity = identity_->generation;
+                ++sequence.in_flight;
+                if (sequence.next == std::numeric_limits<std::uint32_t>::max()) {
+                    renewing_ = true;  // the sequence space is used up
+                } else {
+                    ++sequence.next;
+                }
+            }
             ++in_flight_;
+            batches.push_back(std::move(*it));
+            it = ready_.erase(it);
         }
     }
-    // Submitted in seal order from this one thread, so the core writes the
-    // batches of each partition in order.
+    for (Promise& p : expired) {
+        p.set_value(
+            Error(ErrorCode::not_sent, "delivery_timeout passed before the batch could be sent"));
+    }
+    if (!expired.empty()) {
+        space_.notify_all();
+        idle_.notify_all();
+    }
+    // Handed over in seal order from this one thread, so the core writes the
+    // batches of each partition in order (also when it re-sends them).
     for (Sealed& batch : batches) {
         submit(std::move(batch));
     }
 }
 
 void Producer::Impl::submit(Sealed batch) {
+    const Bytes encoded = batch.builder.finish(0, batch.producer);
     const protocol::PublishRequest request{
-        .topic = batch.topic, .partition = batch.partition, .batch = batch.batch};
+        .topic = batch.topic, .partition = batch.partition, .batch = encoded};
     Result<Bytes> body = client::encode_body(request);
     auto shared = std::make_shared<Sealed>(std::move(batch));
     if (!body.ok()) {
         complete(*shared, std::move(body).error());
         return;
     }
-    shared->batch = Bytes();  // the body holds a copy now
+    // A deduplicating producer's batch may be re-sent after a lost
+    // connection: the server answers a repeat with the original offsets.
+    const Retry retry = shared->producer ? Retry::idempotent : Retry::once;
     core_.submit(
         client::Request{.type = protocol::MessageType::publish,
                         .body = std::move(body).value(),
                         .deadline = shared->delivery,
-                        .retry = Retry::once},
+                        .retry = retry},
         [this, shared](Result<client::Reply> reply) { complete(*shared, std::move(reply)); });
 }
 
@@ -364,27 +473,96 @@ void Producer::Impl::complete(Sealed& batch, Result<client::Reply> reply) {
     } else {
         ack = *decoded;
     }
-    for (std::size_t i = 0; i < batch.promises.size(); ++i) {
-        if (ack) {
-            const PublishResult result = client::from_wire(*ack);
-            batch.promises[i].set_value(RecordMetadata{.topic = batch.topic,
-                                                       .partition = batch.partition,
-                                                       .offset = result.base_offset + i,
-                                                       .ack_level = result.ack_level});
-        } else {
-            batch.promises[i].set_value(failure.error());
-        }
-    }
+    bool renew = false;
     {
         std::scoped_lock lock(mu_);
+        if (batch.producer && identity_) {
+            Sequence& sequence = sequences_[Key{batch.topic, batch.partition}];
+            if (sequence.in_flight > 0) {
+                --sequence.in_flight;
+            }
+            if (!ack) {
+                if (batch.identity == identity_->generation) {
+                    // Whether this batch was appended is unknown or it was
+                    // refused: either way its sequence cannot be followed
+                    // safely. Later batches go out under a new identity.
+                    renew = !renewing_;
+                    renewing_ = true;
+                } else if (failure.code() == ErrorCode::invalid_argument) {
+                    failure = make_error(
+                        ErrorCode::invalid_argument,
+                        "not appended: an earlier batch for this partition failed, so the "
+                        "server refused this one as out of sequence; sending it again is safe "
+                        "({})",
+                        failure.error().message());
+                }
+            }
+        }
+        // Futures are completed before the space is released, so flush()
+        // returns only once they are ready.
+        for (std::size_t i = 0; i < batch.promises.size(); ++i) {
+            if (ack) {
+                const PublishResult result = client::from_wire(*ack);
+                batch.promises[i].set_value(RecordMetadata{.topic = batch.topic,
+                                                           .partition = batch.partition,
+                                                           .offset = result.base_offset + i,
+                                                           .ack_level = result.ack_level});
+            } else {
+                batch.promises[i].set_value(failure.error());
+            }
+        }
         --in_flight_;
         release_locked(batch.bytes, batch.promises.size(), batch.first_record);
     }
     space_.notify_all();
     idle_.notify_all();
-    if (!core_.closed()) {
-        drain();
+    if (core_.closed()) {
+        return;
     }
+    if (renew) {
+        renew_identity();
+    }
+    drain();
+}
+
+void Producer::Impl::renew_identity() {
+    Result<Bytes> body = client::encode_body(protocol::InitProducerRequest{});
+    if (!body.ok()) {
+        return;
+    }
+    core_.submit(
+        client::Request{.type = protocol::MessageType::init_producer,
+                        .body = std::move(body).value(),
+                        .deadline = Deadline::after(core_.options().request_timeout),
+                        .retry = Retry::safe},
+        [this](Result<client::Reply> reply) {
+            Result<protocol::InitProducerResponse> init =
+                reply.ok() ? protocol::InitProducerResponse::decode(reply->body())
+                           : Result<protocol::InitProducerResponse>(std::move(reply).error());
+            if (init.ok()) {
+                {
+                    std::scoped_lock lock(mu_);
+                    const std::uint64_t generation = identity_ ? identity_->generation + 1 : 1;
+                    identity_ = Identity{.producer_id = init->producer_id,
+                                         .producer_epoch = init->producer_epoch,
+                                         .generation = generation};
+                    renewing_ = false;
+                }
+                drain();
+                return;
+            }
+            // Batches keep waiting (until their delivery timeout); ask again.
+            if (io_closed_ || core_.closed()) {
+                return;
+            }
+            renew_timer_.expires_after(kRenewRetryDelay);
+            renew_timer_.async_wait([this](const asio::error_code& ec) {
+                if (!ec) {
+                    renew_identity();
+                    drain();  // fails batches whose delivery timeout passed
+                }
+            });
+        });
 }
 
 void Producer::Impl::on_linger() {
@@ -476,7 +654,8 @@ ProducerStats Producer::Impl::stats() const {
     std::scoped_lock lock(mu_);
     return ProducerStats{.buffered_bytes = buffered_bytes_,
                          .buffered_records = buffered_records_,
-                         .in_flight_batches = in_flight_};
+                         .in_flight_batches = in_flight_,
+                         .producer_id = identity_ ? identity_->producer_id : 0};
 }
 
 // ---- Producer ----

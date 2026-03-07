@@ -34,14 +34,28 @@
 // Failures. A record's future holds its batch's outcome, classified as in
 // client.hpp: the server's error, not_sent (never written before
 // delivery_timeout, or the producer closed first) or outcome_unknown
-// (written, no answer). Batches are never re-sent once written.
+// (written, no answer). Without idempotence a batch is never re-sent once
+// written.
 //
-// Idempotent mode (delivery.md section 7) is not available in this release:
-// the request that hands out producer ids (InitProducer) is not yet part of
-// the wire protocol. When it is, ProducerOptions gains an `idempotent` flag;
-// each sealed batch then carries (producer id, epoch, per-partition
-// sequence), and an outcome_unknown batch becomes safe to re-send, which the
-// producer will do automatically within delivery_timeout.
+// Idempotent mode (`idempotent = true`, delivery.md section 7). create()
+// obtains a producer identity from the server (InitProducer) and every batch
+// carries (producer id, epoch, sequence), the sequence counting the batches
+// of each partition from 0. The server recognises a batch it has already
+// appended and answers it with the original offsets, so a batch whose answer
+// was lost with the connection is re-sent automatically, in order, until
+// delivery_timeout: a connection reset or a server restart costs no
+// duplicate. At most 5 batches per partition are in flight, the size of the
+// server's deduplication window. Limits of the guarantee:
+//   * a batch that still fails (its delivery_timeout passes, the server
+//     refuses it, or the server no longer knows the producer, reported as
+//     outcome_unknown) is reported as usual, and the producer obtains a new
+//     identity before sending more, because that partition's sequence can no
+//     longer be continued safely;
+//   * batches of that partition already in flight behind the failed one are
+//     then refused by the server as out of sequence (invalid_argument, "not
+//     appended"); they were not stored and may be sent again;
+//   * deduplication covers this producer's retries only, not records the
+//     application sends twice.
 //
 // Threading. send(), flush() and stats() are thread-safe. close() may be
 // called from any thread; send() calls racing with it fail with not_sent.
@@ -89,6 +103,10 @@ struct ProducerOptions {
     // uncompressed size.
     Compression compression = Compression::none;
     int compression_level = 3;  // zstd level, 1 to 19
+    // Deduplicated, automatically retried batches (see above). Needs a
+    // server that offers InitProducer and permission to publish to some
+    // topic.
+    bool idempotent = false;
 };
 
 // Where an acknowledged record was stored.
@@ -105,6 +123,8 @@ struct ProducerStats {
     std::size_t buffered_bytes = 0;    // accepted and not yet completed
     std::size_t buffered_records = 0;  // likewise, in records
     std::size_t in_flight_batches = 0;
+    // The current producer identity of an idempotent producer, else 0.
+    std::uint64_t producer_id = 0;
 };
 
 class Producer {

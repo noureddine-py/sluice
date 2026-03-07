@@ -11,6 +11,7 @@ rivet_add_gtest(rivet_client_test
     client_failure_test.cpp
     client_test.cpp
     consumer_test.cpp
+    idempotent_producer_test.cpp
     producer_test.cpp
     support/fault_proxy.cpp
     ../integration/support/test_client.cpp

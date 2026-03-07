@@ -470,7 +470,7 @@ void Core::on_written(const std::shared_ptr<Connection>& conn, std::vector<Write
             Op& op = *it->second;
             op.phase = Phase::sent;
             op.written = true;
-            if (op.retry == Retry::safe) {
+            if (resendable(op.retry)) {
                 op.body = std::move(e.body);  // kept for a resend after a lost connection
             }
         }
@@ -599,7 +599,7 @@ void Core::teardown(const std::shared_ptr<Connection>& conn, const Error& cause)
             continue;
         }
         Op& op = *it->second;
-        if (op.retry == Retry::safe) {
+        if (resendable(op.retry)) {
             op.phase = Phase::queued;
             queue_.insert(seq);
             continue;

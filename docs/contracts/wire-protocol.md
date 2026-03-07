@@ -574,8 +574,8 @@ Response:
 | `producer_epoch` | `u16` | |
 
 The producer then publishes batches carrying `(producer_id, producer_epoch,
-sequence)`, with the sequence increasing by the batch's record count per
-partition. A retried batch whose sequence the partition still remembers is
+sequence)`, with the sequence starting at 0 and increasing by one per batch
+per partition (`delivery.md` section 7). A retried batch whose sequence the partition still remembers is
 acknowledged with its original offsets and is not appended again. The other
 outcomes, including `unknown_producer`, are defined by `delivery.md`
 section 7.
