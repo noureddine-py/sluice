@@ -6,10 +6,11 @@
 #
 # rivet_sdk is the installable library, exported as rivet::client: the SDK's
 # objects together with the objects of every internal library it uses (base,
-# record, protocol) and of zstd (batch compression), so the installed archive
-# is self-contained and no internal header or library is installed. Asio is
-# header-only and compiled into the SDK's objects; neither appears in a public
-# header.
+# record, protocol, the TLS part of security) and of zstd (batch compression),
+# so the installed archive is self-contained and no internal header or
+# library is installed. Asio is header-only and compiled into the SDK's
+# objects; the system's OpenSSL 3 is a dependency of the package. None of
+# them appears in a public header.
 add_library(rivet_client STATIC
   backoff.cpp
   client.cpp
@@ -18,7 +19,7 @@ add_library(rivet_client STATIC
   producer.cpp
   types.cpp
   wire.cpp)
-target_link_libraries(rivet_client PUBLIC rivet_protocol rivet_record PRIVATE rivet_dep_asio)
+target_link_libraries(rivet_client PUBLIC rivet_protocol rivet_record rivet_tls rivet_dep_asio)
 target_compile_definitions(rivet_client PRIVATE RIVET_SDK_VERSION="${PROJECT_VERSION}")
 rivet_set_warnings(rivet_client)
 
@@ -27,6 +28,7 @@ add_library(rivet_sdk STATIC
   $<TARGET_OBJECTS:rivet_protocol>
   $<TARGET_OBJECTS:rivet_record>
   $<TARGET_OBJECTS:rivet_base>
+  $<TARGET_OBJECTS:rivet_tls>
   $<TARGET_OBJECTS:libzstd_static>)
 set_target_properties(rivet_sdk PROPERTIES
   OUTPUT_NAME rivet
@@ -36,7 +38,8 @@ target_include_directories(rivet_sdk INTERFACE
   "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
   "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_compile_features(rivet_sdk INTERFACE cxx_std_20)
-target_link_libraries(rivet_sdk INTERFACE Threads::Threads)
+# TLS uses the system's OpenSSL 3, which the package finds again.
+target_link_libraries(rivet_sdk INTERFACE Threads::Threads OpenSSL::SSL OpenSSL::Crypto)
 add_library(rivet::client ALIAS rivet_sdk)
 
 # Installation (component "sdk"): headers, the archive and a CMake package,

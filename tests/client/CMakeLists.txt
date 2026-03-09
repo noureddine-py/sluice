@@ -14,6 +14,8 @@ rivet_add_gtest(rivet_client_test
     idempotent_producer_test.cpp
     producer_test.cpp
     support/fault_proxy.cpp
+    tls_test.cpp
+    ../integration/support/test_certs.cpp
     ../integration/support/test_client.cpp
   LIBS rivet_client rivet_server rivet_test_support)
 

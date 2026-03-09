@@ -66,6 +66,18 @@ namespace rivet {
 // A per-call time limit; empty means ClientOptions::request_timeout.
 using Timeout = std::optional<std::chrono::milliseconds>;
 
+// TLS for the connection (docs/security/threat-model.md): TLS 1.2 or later,
+// and the server's certificate must chain to a trusted authority and match
+// the expected name. There is no way to turn verification off.
+struct TlsOptions {
+    bool enabled = false;
+    // Trusted certificate authorities, PEM; empty means the system's store.
+    std::string ca_file{};
+    // The name the certificate must match, a DNS name or an IP address;
+    // empty means ClientOptions::host. Sent as SNI when it is a DNS name.
+    std::string server_name{};
+};
+
 struct ClientOptions {
     std::string host = "127.0.0.1";
     std::uint16_t port = 7480;
@@ -74,6 +86,7 @@ struct ClientOptions {
     // When set, the client authenticates every connection with the `token`
     // mechanism. The token is never logged or put in an error message.
     std::optional<std::string> token{};
+    TlsOptions tls{};
 
     // Bounds connect(): TCP connection, Hello and authentication, including
     // retries. Also bounds each background reconnection attempt.
@@ -113,11 +126,16 @@ struct ClientStats {
 
 class Client {
   public:
-    // Connects (TCP, Hello, and Authenticate when a token is set), retrying
-    // with backoff until connect_timeout. Fails with invalid_argument for bad
-    // options, timed_out or unavailable when the server cannot be reached in
-    // time, or the error the server answered the handshake with (for example
-    // unauthenticated or unsupported_version).
+    // Connects (TCP, the TLS handshake when enabled, Hello, and Authenticate
+    // when a token is set), retrying with backoff until connect_timeout.
+    // Fails with invalid_argument for bad options (including a CA file that
+    // cannot be loaded), timed_out or unavailable when the server cannot be
+    // reached in time, unauthenticated when the server's certificate is not
+    // accepted, protocol_error when the TLS handshake fails otherwise (for
+    // example against a plaintext port), or the error the server answered
+    // the handshake with (for example unauthenticated or
+    // unsupported_version). Certificate and handshake failures are not
+    // retried.
     [[nodiscard]] static Result<Client> connect(const ClientOptions& options);
 
     Client(Client&& other) noexcept;

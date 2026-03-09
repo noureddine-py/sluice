@@ -14,14 +14,19 @@
 #include <asio/ip/tcp.hpp>
 #include <asio/post.hpp>
 #include <asio/redirect_error.hpp>
+#include <asio/ssl/error.hpp>
+#include <asio/ssl/stream.hpp>
 #include <asio/use_awaitable.hpp>
 #include <asio/write.hpp>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 
 #include "base/assert.hpp"
 #include "base/try.hpp"
 #include "protocol/auth_messages.hpp"
 #include "protocol/envelope.hpp"
 #include "protocol/hello.hpp"
+#include "security/tls.hpp"
 
 namespace rivet::client {
 namespace {
@@ -38,6 +43,24 @@ constexpr std::size_t kMaxHostSize = 255;
 bool is_fatal(ErrorCode code) noexcept {
     return code != ErrorCode::unavailable && code != ErrorCode::timed_out
            && code != ErrorCode::connection_lost;
+}
+
+// A certificate the client does not accept is a definite answer, and so is
+// a peer that does not speak TLS; neither is retried. Anything else (the
+// connection dropped mid-handshake) may be transient.
+Error tls_handshake_error(const asio::error_code& ec, std::string_view where) {
+    if (ec.category() == asio::error::get_ssl_category()) {
+        if (ERR_GET_REASON(static_cast<unsigned long>(ec.value()))
+            == SSL_R_CERTIFICATE_VERIFY_FAILED) {
+            return make_error(ErrorCode::unauthenticated,
+                              "the TLS certificate of {} was not accepted: {}", where,
+                              ec.message());
+        }
+        return make_error(ErrorCode::protocol_error, "TLS handshake with {} failed: {}", where,
+                          ec.message());
+    }
+    return make_error(ErrorCode::unavailable, "TLS handshake with {} failed: {}", where,
+                      ec.message());
 }
 
 Error too_large(MessageType type, std::size_t size, std::uint32_t limit) {
@@ -84,10 +107,35 @@ struct Core::Op {
 };
 
 struct Core::Connection {
-    explicit Connection(asio::io_context& io)
-        : socket(io), resolver(io), timer(io), read_buffer(kReadChunk) {}
+    Connection(asio::io_context& io, asio::ssl::context* tls_context)
+        : socket(io), resolver(io), timer(io), read_buffer(kReadChunk) {
+        if (tls_context != nullptr) {
+            tls = std::make_unique<asio::ssl::stream<asio::ip::tcp::socket>>(io, *tls_context);
+        }
+    }
 
-    asio::ip::tcp::socket socket;
+    // The TCP socket under the connection, whether or not TLS runs over it.
+    [[nodiscard]] asio::ip::tcp::socket& tcp() noexcept { return tls ? tls->next_layer() : socket; }
+
+    // Reads and writes go through TLS when it is on. Both accept any
+    // completion token; one operation of each kind may be outstanding.
+    template <typename Buffers, typename Token>
+    auto read_some(const Buffers& buffers, Token token) {
+        if (tls) {
+            return tls->async_read_some(buffers, std::move(token));
+        }
+        return socket.async_read_some(buffers, std::move(token));
+    }
+    template <typename Buffers, typename Token>
+    auto write(const Buffers& buffers, Token token) {
+        if (tls) {
+            return asio::async_write(*tls, buffers, std::move(token));
+        }
+        return asio::async_write(socket, buffers, std::move(token));
+    }
+
+    asio::ip::tcp::socket socket;  // plaintext only; TLS owns its own socket
+    std::unique_ptr<asio::ssl::stream<asio::ip::tcp::socket>> tls;
     asio::ip::tcp::resolver resolver;
     asio::steady_timer timer;  // bounds the handshake
     protocol::FrameDecoder decoder{protocol::kHandshakePayloadLimit};
@@ -141,6 +189,12 @@ Status Core::validate(const ClientOptions& options) {
             return make_error(ErrorCode::invalid_argument, "token must be 1 to {} bytes",
                               protocol::kMaxCredentialSize);
         }
+    }
+    if (!options.tls.enabled
+        && (!options.tls.ca_file.empty() || !options.tls.server_name.empty())) {
+        return bad(
+            "tls.ca_file and tls.server_name need tls.enabled; refusing to connect in "
+            "plaintext");
     }
     if (options.connect_timeout <= std::chrono::milliseconds::zero()
         || options.request_timeout <= std::chrono::milliseconds::zero()) {
@@ -199,6 +253,11 @@ bool Core::on_io_thread() const noexcept {
 
 Status Core::connect() {
     RIVET_ASSERT(!on_io_thread(), "Core::connect() would block the I/O thread");
+    if (options_.tls.enabled && !tls_context_) {
+        // Built before any connection attempt; the I/O thread only reads it.
+        RIVET_ASSIGN_OR_RETURN(tls_context_,
+                               security::make_client_tls_context(options_.tls.ca_file));
+    }
     auto promise = std::make_shared<std::promise<Status>>();
     std::future<Status> future = promise->get_future();
     const Deadline deadline = Deadline::after(options_.connect_timeout);
@@ -452,10 +511,9 @@ void Core::pump() {
     }
     conn->writing = true;
     update_stats();
-    asio::async_write(conn->socket, buffers,
-                      [this, conn, entries](const asio::error_code& ec, std::size_t written) {
-                          on_written(conn, *entries, ec, written);
-                      });
+    conn->write(buffers, [this, conn, entries](const asio::error_code& ec, std::size_t written) {
+        on_written(conn, *entries, ec, written);
+    });
 }
 
 void Core::on_written(const std::shared_ptr<Connection>& conn, std::vector<WriteEntry>& entries,
@@ -585,7 +643,7 @@ void Core::teardown(const std::shared_ptr<Connection>& conn, const Error& cause)
     conn->open = false;
     conn->cause = cause;
     asio::error_code ignored;
-    conn->socket.close(ignored);
+    conn->tcp().close(ignored);
     conn->timer.cancel();
     if (conn_ == conn) {
         conn_.reset();
@@ -639,7 +697,7 @@ asio::awaitable<void> Core::initial_connect(Deadline deadline, std::function<voi
     Status result;
     std::uint32_t failures = 0;
     for (;;) {
-        auto conn = std::make_shared<Connection>(io_);
+        auto conn = std::make_shared<Connection>(io_, tls_context_.get());
         attempt_ = conn;
         Status attempt = co_await handshake(conn, deadline);
         attempt_.reset();
@@ -691,7 +749,7 @@ asio::awaitable<void> Core::maintain_connection() {
         // Reset when the connection answers a request, so a server that
         // accepts and drops connections still meets a growing backoff.
         ++failures_;
-        auto conn = std::make_shared<Connection>(io_);
+        auto conn = std::make_shared<Connection>(io_, tls_context_.get());
         attempt_ = conn;
         Status attempt = co_await handshake(conn, Deadline::after(options_.connect_timeout));
         attempt_.reset();
@@ -727,7 +785,7 @@ asio::awaitable<Status> Core::handshake(std::shared_ptr<Connection> conn, Deadli
                 conn->handshake_expired = true;
                 conn->resolver.cancel();
                 asio::error_code ignored;
-                conn->socket.close(ignored);
+                conn->tcp().close(ignored);
             }
         });
     }
@@ -740,6 +798,15 @@ asio::awaitable<Status> Core::handshake(std::shared_ptr<Connection> conn, Deadli
     co_return result;
 }
 
+// GCC 13 at -O2 reports -Wmismatched-new-delete for this coroutine: after
+// inlining it pairs the aligned allocation of Asio's recycling frame
+// allocator with the frame's sized operator delete, which Asio routes back to
+// the same allocator. A false positive in Asio's code, local to GCC and to
+// this function; every other warning stays on.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
 asio::awaitable<Status> Core::establish(std::shared_ptr<Connection> conn) {
     const std::string where = std::format("{}:{}", options_.host, options_.port);
     asio::error_code ec;
@@ -751,13 +818,25 @@ asio::awaitable<Status> Core::establish(std::shared_ptr<Connection> conn) {
                              ec.message());
     }
     conn->step = "connecting";
-    co_await asio::async_connect(conn->socket, endpoints,
+    co_await asio::async_connect(conn->tcp(), endpoints,
                                  asio::redirect_error(asio::use_awaitable, ec));
     if (ec) {
         co_return make_error(ErrorCode::unavailable, "cannot connect to {}: {}", where,
                              ec.message());
     }
-    conn->socket.set_option(asio::ip::tcp::no_delay(true), ec);  // latency only; best effort
+    conn->tcp().set_option(asio::ip::tcp::no_delay(true), ec);  // latency only; best effort
+
+    if (conn->tls) {
+        conn->step = "performing the TLS handshake";
+        const std::string& name =
+            options_.tls.server_name.empty() ? options_.host : options_.tls.server_name;
+        RIVET_CO_TRY(security::prepare_client_stream(*conn->tls, name));
+        co_await conn->tls->async_handshake(asio::ssl::stream_base::client,
+                                            asio::redirect_error(asio::use_awaitable, ec));
+        if (ec) {
+            co_return tls_handshake_error(ec, where);
+        }
+    }
 
     conn->step = "waiting for the Hello response";
     const protocol::HelloRequest hello{.versions = protocol::kSupportedProtocolVersions,
@@ -790,6 +869,9 @@ asio::awaitable<Status> Core::establish(std::shared_ptr<Connection> conn) {
     }
     co_return Status{};
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 asio::awaitable<Result<Bytes>> Core::exchange(std::shared_ptr<Connection> conn, MessageType type,
                                               Bytes body) {
@@ -797,8 +879,8 @@ asio::awaitable<Result<Bytes>> Core::exchange(std::shared_ptr<Connection> conn, 
     RIVET_ASSIGN_OR_CO_RETURN(const Bytes frame,
                               protocol::encode_frame(type, {}, correlation_id, body));
     asio::error_code ec;
-    co_await asio::async_write(conn->socket, asio::buffer(frame.data(), frame.size()),
-                               asio::redirect_error(asio::use_awaitable, ec));
+    co_await conn->write(asio::buffer(frame.data(), frame.size()),
+                         asio::redirect_error(asio::use_awaitable, ec));
     if (ec) {
         co_return make_error(ErrorCode::unavailable, "{}: write failed: {}", conn->step,
                              ec.message());
@@ -838,11 +920,11 @@ asio::awaitable<Result<protocol::Frame>> Core::read_frame(std::shared_ptr<Connec
             }
         }
         asio::error_code ec;
-        const std::size_t received = co_await conn->socket.async_read_some(
+        const std::size_t received = co_await conn->read_some(
             asio::buffer(conn->read_buffer.data(), conn->read_buffer.size()),
             asio::redirect_error(asio::use_awaitable, ec));
         if (ec) {
-            if (ec == asio::error::eof) {
+            if (ec == asio::error::eof || ec == asio::ssl::error::stream_truncated) {
                 co_return Error(ErrorCode::connection_lost, "the server closed the connection");
             }
             co_return make_error(ErrorCode::connection_lost, "read failed: {}", ec.message());
@@ -871,7 +953,7 @@ void Core::shutdown_io() {
     if (attempt_) {
         attempt_->resolver.cancel();
         asio::error_code ignored;
-        attempt_->socket.close(ignored);
+        attempt_->tcp().close(ignored);
     }
     const std::vector<std::uint64_t> live = [this] {
         std::vector<std::uint64_t> seqs;
@@ -893,7 +975,7 @@ void Core::shutdown_io() {
         conn->open = false;
         conn->in_flight.clear();
         asio::error_code ignored;
-        conn->socket.close(ignored);
+        conn->tcp().close(ignored);
     }
     for (const std::function<void()>& hook : shutdown_hooks_) {
         hook();

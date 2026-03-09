@@ -42,6 +42,7 @@
 #include <asio/error_code.hpp>
 #include <asio/executor_work_guard.hpp>
 #include <asio/io_context.hpp>
+#include <asio/ssl/context.hpp>
 #include <asio/steady_timer.hpp>
 
 #include <rivet/client.hpp>
@@ -185,6 +186,8 @@ class Core {
 
     const ClientOptions options_;
     const Backoff backoff_;
+    // Built by connect() when TLS is on, before the first connection.
+    std::unique_ptr<asio::ssl::context> tls_context_;
     asio::io_context io_;
     std::optional<asio::executor_work_guard<asio::io_context::executor_type>> work_;
 
