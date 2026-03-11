@@ -127,6 +127,66 @@ Result<CommittedOffset> read_committed_offset(ByteReader& in) {
     return c;
 }
 
+constexpr std::size_t kMinMemberSize = body::kMinStringSize + 4 + 4 + 4;
+constexpr std::size_t kMinPositionSize =
+    body::kMinStringSize + 4 + 1 + body::kMinStringSize + 8 + 1;
+
+void write_member(ByteWriter& out, const GroupMember& m) {
+    out.string16(m.member_id);
+    out.u32(m.lease_remaining_ms);
+    body::write_list(out, m.topics, write_string);
+    body::write_list(out, m.assignment, write_assignment);
+}
+
+Result<GroupMember> read_member(ByteReader& in) {
+    GroupMember m;
+    RIVET_ASSIGN_OR_RETURN(m.member_id, body::read_string(in, kMaxMemberIdSize));
+    RIVET_ASSIGN_OR_RETURN(m.lease_remaining_ms, in.u32());
+    RIVET_ASSIGN_OR_RETURN(m.topics, body::read_list<std::string>(in, kMaxSubscribedTopics,
+                                                                  body::kMinStringSize, read_name));
+    RIVET_ASSIGN_OR_RETURN(
+        m.assignment, body::read_list<TopicAssignment>(in, kMaxSubscribedTopics, kMinAssignmentSize,
+                                                       read_assignment));
+    return m;
+}
+
+void write_position(ByteWriter& out, const GroupPosition& p) {
+    out.string16(p.topic);
+    out.u32(p.partition);
+    body::write_optional(out, p.committed, [](ByteWriter& o, std::uint64_t v) { o.u64(v); });
+    out.string16(p.metadata);
+    out.u64(p.high_watermark);
+    body::write_optional(out, p.lag, [](ByteWriter& o, std::uint64_t v) { o.u64(v); });
+}
+
+Result<GroupPosition> read_position(ByteReader& in) {
+    GroupPosition p;
+    RIVET_ASSIGN_OR_RETURN(p.topic, read_name(in));
+    RIVET_ASSIGN_OR_RETURN(p.partition, in.u32());
+    RIVET_ASSIGN_OR_RETURN(p.committed, body::read_optional<std::uint64_t>(in, read_u64));
+    RIVET_ASSIGN_OR_RETURN(p.metadata, body::read_string(in, kMaxCommitMetadataSize));
+    RIVET_ASSIGN_OR_RETURN(p.high_watermark, in.u64());
+    RIVET_ASSIGN_OR_RETURN(p.lag, body::read_optional<std::uint64_t>(in, read_u64));
+    return p;
+}
+
+Result<DescribeGroupResponse> read_describe_response(ByteReader& in) {
+    DescribeGroupResponse m;
+    RIVET_ASSIGN_OR_RETURN(m.generation, in.u64());
+    RIVET_ASSIGN_OR_RETURN(m.members, body::read_list<GroupMember>(in, kMaxDescribedMembers,
+                                                                   kMinMemberSize, read_member));
+    RIVET_ASSIGN_OR_RETURN(
+        m.positions,
+        body::read_list<GroupPosition>(in, kMaxCommitEntries, kMinPositionSize, read_position));
+    return m;
+}
+
+Result<DescribeGroupRequest> read_describe(ByteReader& in) {
+    DescribeGroupRequest m;
+    RIVET_ASSIGN_OR_RETURN(m.group, read_name(in));
+    return m;
+}
+
 Result<JoinGroupRequest> read_join(ByteReader& in) {
     JoinGroupRequest m;
     RIVET_ASSIGN_OR_RETURN(m.group, read_name(in));
@@ -337,6 +397,74 @@ void LeaveGroupRequest::encode(ByteWriter& out) const {
 
 Result<LeaveGroupRequest> LeaveGroupRequest::decode(ByteSpan body) {
     return body::decode_body<LeaveGroupRequest>(body, "LeaveGroup request", read_leave);
+}
+
+Status DescribeGroupResponse::validate() const {
+    RIVET_TRY(body::check_count("members", members.size(), kMaxDescribedMembers));
+    for (const GroupMember& m : members) {
+        if (m.member_id.empty()) {
+            return make_error(ErrorCode::invalid_argument, "member_id is empty");
+        }
+        RIVET_TRY(check_member(m.member_id));
+        RIVET_TRY(body::check_count("subscribed topics", m.topics.size(), kMaxSubscribedTopics));
+        for (const std::string& topic : m.topics) {
+            RIVET_TRY(check_topic(topic));
+        }
+        RIVET_TRY(body::check_strictly_ascending("subscribed topics", m.topics, by_string));
+        RIVET_TRY(body::check_count("assignment", m.assignment.size(), kMaxSubscribedTopics));
+        for (const TopicAssignment& a : m.assignment) {
+            RIVET_TRY(check_topic(a.topic));
+            RIVET_TRY(body::check_count("assigned partitions", a.partitions.size(),
+                                        kMaxPartitionsPerTopic));
+            RIVET_TRY(
+                body::check_strictly_ascending("assigned partitions", a.partitions, by_value));
+        }
+        RIVET_TRY(body::check_strictly_ascending("assignment", m.assignment, by_topic));
+    }
+    RIVET_TRY(body::check_strictly_ascending(
+        "members", members,
+        [](const GroupMember& m) -> const std::string& { return m.member_id; }));
+    RIVET_TRY(body::check_count("positions", positions.size(), kMaxCommitEntries));
+    for (const GroupPosition& p : positions) {
+        RIVET_TRY(check_topic(p.topic));
+        RIVET_TRY(check_metadata(p.metadata));
+        if (p.committed.has_value() != p.lag.has_value()) {
+            return make_error(ErrorCode::invalid_argument,
+                              "partition {} of {} has a lag without a committed position or the "
+                              "other way round",
+                              p.partition, p.topic);
+        }
+        if (!p.committed && !p.metadata.empty()) {
+            return make_error(ErrorCode::invalid_argument,
+                              "partition {} of {} has metadata but no committed position",
+                              p.partition, p.topic);
+        }
+    }
+    return body::check_strictly_ascending("positions", positions,
+                                          by_topic_partition<GroupPosition>);
+}
+
+void DescribeGroupResponse::encode(ByteWriter& out) const {
+    out.u64(generation);
+    body::write_list(out, members, write_member);
+    body::write_list(out, positions, write_position);
+}
+
+Result<DescribeGroupResponse> DescribeGroupResponse::decode(ByteSpan body) {
+    return body::decode_body<DescribeGroupResponse>(body, "DescribeGroup response",
+                                                    read_describe_response);
+}
+
+Status DescribeGroupRequest::validate() const {
+    return check_group(group);
+}
+
+void DescribeGroupRequest::encode(ByteWriter& out) const {
+    out.string16(group);
+}
+
+Result<DescribeGroupRequest> DescribeGroupRequest::decode(ByteSpan body) {
+    return body::decode_body<DescribeGroupRequest>(body, "DescribeGroup request", read_describe);
 }
 
 }  // namespace rivet::protocol

@@ -152,6 +152,59 @@ struct FetchCommittedOffsetsRequest {
                            const FetchCommittedOffsetsRequest&) = default;
 };
 
+// Bounds the members of a DescribeGroup response. Above the coordinator's
+// default membership limit; a larger group fails with resource_exhausted.
+inline constexpr std::size_t kMaxDescribedMembers = 10'000;
+
+struct GroupMember {
+    std::string member_id{};  // 1 to 64 bytes
+    std::uint32_t lease_remaining_ms = 0;
+    std::vector<std::string> topics{};          // the subscription, sorted
+    std::vector<TopicAssignment> assignment{};  // sorted by topic
+
+    friend bool operator==(const GroupMember&, const GroupMember&) = default;
+};
+
+// A partition the group is assigned or has committed.
+struct GroupPosition {
+    std::string topic{};
+    std::uint32_t partition = 0;
+    std::optional<std::uint64_t> committed{};  // the next offset to read; absent if never committed
+    std::string metadata{};                    // empty when committed is absent
+    std::uint64_t high_watermark = 0;
+    // high_watermark minus committed, present exactly when committed is.
+    std::optional<std::uint64_t> lag{};
+
+    friend bool operator==(const GroupPosition&, const GroupPosition&) = default;
+};
+
+struct DescribeGroupResponse {
+    std::uint64_t generation = 0;            // 0 while the group has no members
+    std::vector<GroupMember> members{};      // sorted by member_id
+    std::vector<GroupPosition> positions{};  // sorted by (topic, partition)
+
+    [[nodiscard]] Status validate() const;
+    void encode(ByteWriter& out) const;
+    [[nodiscard]] static Result<DescribeGroupResponse> decode(ByteSpan body);
+
+    friend bool operator==(const DescribeGroupResponse&, const DescribeGroupResponse&) = default;
+};
+
+// Members, generation, assignment and committed positions with their lag.
+// not_found if the group has neither members nor committed positions.
+struct DescribeGroupRequest {
+    static constexpr MessageType kType = MessageType::describe_group;
+    using Response = DescribeGroupResponse;
+
+    std::string group{};
+
+    [[nodiscard]] Status validate() const;
+    void encode(ByteWriter& out) const;
+    [[nodiscard]] static Result<DescribeGroupRequest> decode(ByteSpan body);
+
+    friend bool operator==(const DescribeGroupRequest&, const DescribeGroupRequest&) = default;
+};
+
 struct LeaveGroupRequest {
     static constexpr MessageType kType = MessageType::leave_group;
     using Response = EmptyResponse;

@@ -44,6 +44,7 @@ enum class MessageType : std::uint16_t {
     delete_topic = 11,
     describe_topic = 12,
     list_topics = 13,
+    alter_topic_config = 14,
 
     publish = 20,
     fetch = 21,
@@ -55,6 +56,7 @@ enum class MessageType : std::uint16_t {
     commit_offsets = 32,
     fetch_committed_offsets = 33,
     leave_group = 34,
+    describe_group = 35,
 
     server_status = 40,
 };

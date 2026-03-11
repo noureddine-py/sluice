@@ -134,6 +134,34 @@ ServerStatus from_wire(const protocol::ServerStatusResponse& response) {
                         .not_ready_reasons = response.not_ready_reasons};
 }
 
+GroupInfo from_wire(std::string_view group, const protocol::DescribeGroupResponse& response) {
+    GroupInfo info;
+    info.group = std::string(group);
+    info.generation = response.generation;
+    for (const protocol::GroupMember& m : response.members) {
+        GroupMember member{.member_id = m.member_id,
+                           .lease_remaining = std::chrono::milliseconds(m.lease_remaining_ms),
+                           .topics = m.topics,
+                           .assignment = {}};
+        for (const protocol::TopicAssignment& a : m.assignment) {
+            for (const std::uint32_t partition : a.partitions) {
+                member.assignment.push_back(
+                    TopicPartition{.topic = a.topic, .partition = partition});
+            }
+        }
+        info.members.push_back(std::move(member));
+    }
+    for (const protocol::GroupPosition& p : response.positions) {
+        info.positions.push_back(GroupPosition{.topic = p.topic,
+                                               .partition = p.partition,
+                                               .committed = p.committed,
+                                               .metadata = p.metadata,
+                                               .high_watermark = p.high_watermark,
+                                               .lag = p.lag});
+    }
+    return info;
+}
+
 std::vector<std::string> subscription_set(std::span<const std::string> topics) {
     std::vector<std::string> out(topics.begin(), topics.end());
     std::ranges::sort(out);

@@ -140,6 +140,13 @@ Result<CreateTopicRequest> read_create(ByteReader& in) {
     return m;
 }
 
+Result<AlterTopicConfigRequest> read_alter(ByteReader& in) {
+    AlterTopicConfigRequest m;
+    RIVET_ASSIGN_OR_RETURN(m.name, body::read_string(in, kMaxNameSize));
+    RIVET_ASSIGN_OR_RETURN(m.config, read_overrides(in));
+    return m;
+}
+
 template <typename Request>
 Result<Request> read_named(ByteReader& in) {
     Request m;
@@ -231,6 +238,20 @@ void CreateTopicRequest::encode(ByteWriter& out) const {
 
 Result<CreateTopicRequest> CreateTopicRequest::decode(ByteSpan body) {
     return body::decode_body<CreateTopicRequest>(body, "CreateTopic request", read_create);
+}
+
+Status AlterTopicConfigRequest::validate() const {
+    RIVET_TRY(check_name("topic name", name));
+    return config.validate();
+}
+
+void AlterTopicConfigRequest::encode(ByteWriter& out) const {
+    out.string16(name);
+    write_overrides(out, config);
+}
+
+Result<AlterTopicConfigRequest> AlterTopicConfigRequest::decode(ByteSpan body) {
+    return body::decode_body<AlterTopicConfigRequest>(body, "AlterTopicConfig request", read_alter);
 }
 
 Status DeleteTopicRequest::validate() const {

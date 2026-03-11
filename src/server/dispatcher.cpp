@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <limits>
+#include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -77,6 +80,9 @@ Permission on_cluster(Operation operation) {
 Permissions required(const protocol::CreateTopicRequest& r) {
     return {on_topic(r.name, Operation::create)};
 }
+Permissions required(const protocol::AlterTopicConfigRequest& r) {
+    return {on_topic(r.name, Operation::alter)};
+}
 Permissions required(const protocol::DeleteTopicRequest& r) {
     return {on_topic(r.name, Operation::remove)};
 }
@@ -128,6 +134,9 @@ Permissions required(const protocol::FetchCommittedOffsetsRequest& r) {
         }
     }
     return out;  // a request for every position is filtered by describe
+}
+Permissions required(const protocol::DescribeGroupRequest& r) {
+    return {on_group(r.group, Operation::describe)};  // positions filtered by topic describe
 }
 Permissions required(const protocol::LeaveGroupRequest& r) {
     return {on_group(r.group, Operation::consume)};
@@ -192,6 +201,7 @@ Dispatcher::Dispatcher(broker::Broker& broker, const ServerConfig& config,
 bool Dispatcher::serves(MessageType type) noexcept {
     switch (type) {
         case MessageType::create_topic:
+        case MessageType::alter_topic_config:
         case MessageType::delete_topic:
         case MessageType::describe_topic:
         case MessageType::list_topics:
@@ -204,6 +214,7 @@ bool Dispatcher::serves(MessageType type) noexcept {
         case MessageType::commit_offsets:
         case MessageType::fetch_committed_offsets:
         case MessageType::leave_group:
+        case MessageType::describe_group:
         case MessageType::server_status:
             return true;
         case MessageType::hello:
@@ -218,6 +229,8 @@ Result<Request> Dispatcher::decode(MessageType type, ByteSpan body) {
     switch (type) {
         case MessageType::create_topic:
             return decode_as<protocol::CreateTopicRequest>(body);
+        case MessageType::alter_topic_config:
+            return decode_as<protocol::AlterTopicConfigRequest>(body);
         case MessageType::delete_topic:
             return decode_as<protocol::DeleteTopicRequest>(body);
         case MessageType::describe_topic:
@@ -242,6 +255,8 @@ Result<Request> Dispatcher::decode(MessageType type, ByteSpan body) {
             return decode_as<protocol::FetchCommittedOffsetsRequest>(body);
         case MessageType::leave_group:
             return decode_as<protocol::LeaveGroupRequest>(body);
+        case MessageType::describe_group:
+            return decode_as<protocol::DescribeGroupRequest>(body);
         case MessageType::server_status:
             return decode_as<protocol::ServerStatusRequest>(body);
         case MessageType::hello:
@@ -293,6 +308,23 @@ asio::awaitable<Result<protocol::TopicDescription>> Dispatcher::handle(
         co_await broker_.create_topic(r.name, r.partitions,
                                       to_catalog(r.config, config_.topic_defaults)));
     co_return to_wire(created);
+}
+
+asio::awaitable<Result<protocol::TopicDescription>> Dispatcher::handle(
+    protocol::AlterTopicConfigRequest& r, Bytes& /*payload*/, const RequestContext& /*context*/) {
+    const protocol::TopicConfigOverrides& c = r.config;
+    if (!c.durability && !c.retention_ms && !c.retention_bytes && !c.segment_bytes && !c.segment_ms
+        && !c.max_batch_bytes) {
+        co_return make_error(ErrorCode::invalid_argument,
+                             "AlterTopicConfig for '{}' names no setting to change", r.name);
+    }
+    RIVET_ASSIGN_OR_CO_RETURN(const broker::TopicDescription current,
+                              broker_.describe_topic(r.name));
+    // The catalog refuses a different durability or segment_bytes.
+    RIVET_ASSIGN_OR_CO_RETURN(
+        const broker::TopicDescription altered,
+        co_await broker_.update_topic_config(r.name, to_catalog(r.config, current.info.config)));
+    co_return to_wire(altered);
 }
 
 asio::awaitable<Result<protocol::EmptyResponse>> Dispatcher::handle(
@@ -422,6 +454,88 @@ asio::awaitable<Result<protocol::FetchCommittedOffsetsResponse>> Dispatcher::han
                              r.group, committed.size(), protocol::kMaxCommitEntries);
     }
     co_return protocol::FetchCommittedOffsetsResponse{.entries = to_wire(std::move(committed))};
+}
+
+asio::awaitable<Result<protocol::DescribeGroupResponse>> Dispatcher::handle(
+    protocol::DescribeGroupRequest& r, Bytes& /*payload*/, const RequestContext& context) {
+    const std::optional<consumer::GroupDescription> live = broker_.describe_group(r.group);
+    RIVET_ASSIGN_OR_CO_RETURN(std::vector<broker::CommittedEntry> committed,
+                              broker_.fetch_committed_offsets(r.group, {}));
+    if ((!live || live->members.empty()) && committed.empty()) {
+        co_return make_error(ErrorCode::not_found,
+                             "group '{}' has no members and no committed positions", r.group);
+    }
+    const auto may_describe = [&](const std::string& topic) {
+        return authorizer_.allows(context.principal, ResourceKind::topic, topic,
+                                  Operation::describe);
+    };
+    // Every partition the group is assigned or has committed, once.
+    std::map<std::pair<std::string, std::uint32_t>, protocol::GroupPosition> positions;
+    for (broker::CommittedEntry& e : committed) {
+        protocol::GroupPosition& p = positions[{e.topic, e.partition}];
+        p.committed = e.offset;
+        p.metadata = std::move(e.metadata);
+    }
+    protocol::DescribeGroupResponse out;
+    if (live && !live->members.empty()) {
+        // A group whose last member left has no current generation.
+        out.generation = live->generation;
+        for (const consumer::MemberDescription& m : live->members) {
+            protocol::GroupMember member{
+                .member_id = m.member_id,
+                .lease_remaining_ms = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+                    m.lease_remaining.count(), 0, std::numeric_limits<std::uint32_t>::max())),
+                .topics = m.topics,
+                .assignment = {}};
+            std::ranges::sort(member.topics);
+            for (const consumer::TopicPartitions& tp : m.assignment) {
+                for (const std::uint32_t partition : tp.partitions) {
+                    (void)positions[{tp.topic, partition}];
+                }
+                member.assignment.push_back(
+                    protocol::TopicAssignment{.topic = tp.topic, .partitions = tp.partitions});
+            }
+            std::ranges::sort(member.assignment, {}, &protocol::TopicAssignment::topic);
+            out.members.push_back(std::move(member));
+        }
+        std::ranges::sort(out.members, {}, &protocol::GroupMember::member_id);
+    }
+    if (out.members.size() > protocol::kMaxDescribedMembers) {
+        co_return make_error(ErrorCode::resource_exhausted,
+                             "group '{}' has {} members, more than one response carries ({})",
+                             r.group, out.members.size(), protocol::kMaxDescribedMembers);
+    }
+    // One snapshot of each topic's high watermarks; partitions of topics the
+    // principal may not describe, or that no longer exist, are left out.
+    std::map<std::string, std::optional<broker::TopicDescription>> topics;
+    for (auto& [key, position] : positions) {
+        const auto& [topic, partition] = key;
+        auto [it, inserted] = topics.try_emplace(topic);
+        if (inserted && may_describe(topic)) {
+            Result<broker::TopicDescription> described = broker_.describe_topic(topic);
+            if (described.ok()) {
+                it->second = std::move(described).value();
+            }
+        }
+        if (!it->second || partition >= it->second->partitions.size()) {
+            continue;
+        }
+        position.topic = topic;
+        position.partition = partition;
+        position.high_watermark = it->second->partitions[partition].offsets.high_watermark;
+        if (position.committed) {
+            position.lag = position.high_watermark > *position.committed
+                               ? position.high_watermark - *position.committed
+                               : 0;
+        }
+        out.positions.push_back(std::move(position));
+    }
+    if (out.positions.size() > protocol::kMaxCommitEntries) {
+        co_return make_error(ErrorCode::resource_exhausted,
+                             "group '{}' has {} positions, more than one response carries ({})",
+                             r.group, out.positions.size(), protocol::kMaxCommitEntries);
+    }
+    co_return out;
 }
 
 asio::awaitable<Result<protocol::EmptyResponse>> Dispatcher::handle(

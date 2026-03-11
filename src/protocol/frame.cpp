@@ -50,6 +50,8 @@ std::string_view to_string(MessageType type) noexcept {
             return "describe_topic";
         case MessageType::list_topics:
             return "list_topics";
+        case MessageType::alter_topic_config:
+            return "alter_topic_config";
         case MessageType::publish:
             return "publish";
         case MessageType::fetch:
@@ -68,6 +70,8 @@ std::string_view to_string(MessageType type) noexcept {
             return "fetch_committed_offsets";
         case MessageType::leave_group:
             return "leave_group";
+        case MessageType::describe_group:
+            return "describe_group";
         case MessageType::server_status:
             return "server_status";
     }

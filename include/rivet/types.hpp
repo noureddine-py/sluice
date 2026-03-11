@@ -245,6 +245,35 @@ struct CommittedOffset {
     friend bool operator==(const CommittedOffset&, const CommittedOffset&) = default;
 };
 
+// A consumer group as the coordinator sees it (Client::describe_group).
+struct GroupMember {
+    std::string member_id{};
+    std::chrono::milliseconds lease_remaining{0};
+    std::vector<std::string> topics{};         // the subscription
+    std::vector<TopicPartition> assignment{};  // in the current generation, sorted
+
+    friend bool operator==(const GroupMember&, const GroupMember&) = default;
+};
+
+// A partition the group is assigned or has committed.
+struct GroupPosition {
+    std::string topic{};
+    std::uint32_t partition = 0;
+    std::optional<std::uint64_t> committed{};  // the next offset to read; empty if never committed
+    std::string metadata{};
+    std::uint64_t high_watermark = 0;
+    std::optional<std::uint64_t> lag{};  // high_watermark - committed, when committed
+
+    friend bool operator==(const GroupPosition&, const GroupPosition&) = default;
+};
+
+struct GroupInfo {
+    std::string group{};
+    std::uint64_t generation = 0;            // 0 while the group has no members
+    std::vector<GroupMember> members{};      // sorted by member_id
+    std::vector<GroupPosition> positions{};  // sorted by topic, then partition
+};
+
 // ---- Server ----
 
 struct ServerStatus {

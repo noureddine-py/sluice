@@ -8,6 +8,7 @@ rivet_add_gtest(rivet_client_test
   LABEL integration
   TIMEOUT 120
   SOURCES
+    admin_test.cpp
     client_failure_test.cpp
     client_test.cpp
     consumer_test.cpp

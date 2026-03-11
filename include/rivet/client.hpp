@@ -155,6 +155,13 @@ class Client {
                                                  const TopicSettings& settings = {},
                                                  Timeout timeout = {});
     [[nodiscard]] Status delete_topic(std::string_view name, Timeout timeout = {});
+    // Changes retention_ms, retention_bytes, segment_ms and max_batch_bytes;
+    // fields left empty keep their values. durability and segment_bytes are
+    // fixed at creation (invalid_argument if `settings` changes them), and a
+    // request that changes nothing is invalid_argument too.
+    [[nodiscard]] Result<TopicInfo> alter_topic_config(std::string_view name,
+                                                       const TopicSettings& settings,
+                                                       Timeout timeout = {});
     [[nodiscard]] Result<TopicInfo> describe_topic(std::string_view name, Timeout timeout = {});
     // One page of names starting with `prefix` and sorting after
     // `start_after` (either may be empty).
@@ -198,6 +205,11 @@ class Client {
         std::string_view group, std::span<const TopicPartition> partitions, Timeout timeout = {});
     [[nodiscard]] Status leave_group(std::string_view group, std::string_view member_id,
                                      Timeout timeout = {});
+    // Members, generation, assignment and committed positions with their
+    // lag. not_found if the group has neither members nor committed
+    // positions. Positions of topics the principal may not describe are left
+    // out.
+    [[nodiscard]] Result<GroupInfo> describe_group(std::string_view group, Timeout timeout = {});
 
     // ---- Server ----
     [[nodiscard]] Result<ServerStatus> server_status(Timeout timeout = {});

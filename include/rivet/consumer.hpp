@@ -10,7 +10,9 @@
 // member was removed (unknown_member, for example after a server restart),
 // the next poll() rejoins before returning anything: it drops every message
 // fetched for the old assignment and resumes each newly assigned partition
-// from its committed position. Records returned but not committed before a
+// from its committed position. Rejoining runs within the client's
+// request_timeout, so a poll() that rejoins can take longer than its own
+// timeout. Records returned but not committed before a
 // rebalance are therefore delivered again (at-least-once; see the
 // idempotent-consumer pattern in consumer-groups.md section 7).
 //

@@ -126,6 +126,26 @@ struct DescribeTopicRequest {
     friend bool operator==(const DescribeTopicRequest&, const DescribeTopicRequest&) = default;
 };
 
+// Changes a topic's mutable settings: retention_ms, retention_bytes,
+// segment_ms and max_batch_bytes. An absent field keeps its value. Setting
+// durability or segment_bytes to anything but their current values fails
+// with invalid_argument (a value rule: they are fixed at creation), and so
+// does a request that changes nothing.
+struct AlterTopicConfigRequest {
+    static constexpr MessageType kType = MessageType::alter_topic_config;
+    using Response = TopicDescription;
+
+    std::string name{};
+    TopicConfigOverrides config{};
+
+    [[nodiscard]] Status validate() const;
+    void encode(ByteWriter& out) const;
+    [[nodiscard]] static Result<AlterTopicConfigRequest> decode(ByteSpan body);
+
+    friend bool operator==(const AlterTopicConfigRequest&,
+                           const AlterTopicConfigRequest&) = default;
+};
+
 struct TopicSummary {
     std::string name{};
     std::uint64_t topic_id = 0;

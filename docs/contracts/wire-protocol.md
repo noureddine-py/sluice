@@ -339,6 +339,7 @@ Values are stable. Gaps are reserved for growth within each group.
 | 11 | DeleteTopic | client | No | Section 12.2 |
 | 12 | DescribeTopic | client | No | Section 12.2 |
 | 13 | ListTopics | client | No | Section 12.2 |
+| 14 | AlterTopicConfig | client | No | Section 12.2 |
 | 20 | Publish | client | No | Section 12.3 |
 | 21 | Fetch | client | No | Section 12.3 |
 | 22 | ListOffsets | client | No | Section 12.3 |
@@ -348,6 +349,7 @@ Values are stable. Gaps are reserved for growth within each group.
 | 32 | CommitOffsets | client | No | Section 12.4 |
 | 33 | FetchCommittedOffsets | client | No | Section 12.4 |
 | 34 | LeaveGroup | client | No | Section 12.4 |
+| 35 | DescribeGroup | client | No | Section 12.4 |
 | 40 | ServerStatus | client | No | Section 12.5 |
 
 ## 11. Error handling summary
@@ -468,6 +470,16 @@ Partition status:
 `config` (configuration overrides). Response: topic description.
 
 **DeleteTopic (type 11).** Request: `name` (`name`). Response: empty body.
+
+**AlterTopicConfig (type 14).** Request: `name` (`name`), `config`
+(configuration overrides). Response: topic description, with the new
+configuration. A present field replaces the topic's value; an absent one
+keeps it. Value rules, each failing with `invalid_argument`: at least one
+field is present; `durability` and `segment_bytes`, which are fixed at
+creation, are absent or equal to the current values; the resulting
+configuration passes the same range checks as at creation. The change is
+durable (journaled) before the response, and retention changes apply to the
+running partitions at once.
 
 **DescribeTopic (type 12).** Request: `name` (`name`). Response: topic
 description.
@@ -643,6 +655,36 @@ Response: `entries`, a `set` by (`topic`, `partition`) of at most 10,000:
 
 **LeaveGroup (type 34).** Request: `group` (`name`), `member_id`. Response:
 empty body.
+
+**DescribeGroup (type 35).** Request: `group` (`name`). Response:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `generation` | `u64` | The current generation; 0 while the group has no members. |
+| `members` | `set<member>` by `member_id` | At most 10,000. A larger group fails with `resource_exhausted`. |
+| `positions` | `set<position>` by (`topic`, `partition`) | At most 10,000, else `resource_exhausted`. |
+
+A member is `member_id` (`string16`, 1 to 64 bytes), `lease_remaining_ms`
+(`u32`), `topics` (`set<name>` of at most 1,000, its subscription) and
+`assignment` (`set<topic assignment>` by `topic`, at most 1,000, as in
+JoinGroup).
+
+A position describes each partition that a member is assigned in the
+current generation or that the group has a committed position for:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `topic` | `name` | |
+| `partition` | `u32` | |
+| `committed` | `optional<u64>` | The committed position (the next offset to read); absent if never committed. |
+| `metadata` | `string16` | At most 1,024 bytes; empty when `committed` is absent. |
+| `high_watermark` | `u64` | |
+| `lag` | `optional<u64>` | `high_watermark - committed`; present exactly when `committed` is. |
+
+Each topic's high watermarks come from one snapshot. Partitions of topics
+that no longer exist, or that the principal may not describe, are left
+out. A group with neither members nor committed positions fails with
+`not_found`.
 
 ### 12.5 ServerStatus (type 40)
 

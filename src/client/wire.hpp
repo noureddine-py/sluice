@@ -38,6 +38,8 @@ namespace rivet::client {
 [[nodiscard]] std::vector<CommittedOffset> from_wire(
     const protocol::FetchCommittedOffsetsResponse& response);
 [[nodiscard]] ServerStatus from_wire(const protocol::ServerStatusResponse& response);
+[[nodiscard]] GroupInfo from_wire(std::string_view group,
+                                  const protocol::DescribeGroupResponse& response);
 
 // Sorted, duplicate-free wire sets built from caller-supplied lists.
 // Duplicate topics in a subscription are merged.

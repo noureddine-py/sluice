@@ -101,6 +101,19 @@ Result<TopicInfo> Client::create_topic(std::string_view name, std::uint32_t part
     return client::from_wire(created);
 }
 
+Result<TopicInfo> Client::alter_topic_config(std::string_view name, const TopicSettings& settings,
+                                             Timeout timeout) {
+    if (!impl_) {
+        return closed_client(Retry::once);
+    }
+    const protocol::AlterTopicConfigRequest request{.name = std::string(name),
+                                                    .config = client::to_wire(settings)};
+    RIVET_ASSIGN_OR_RETURN(
+        const protocol::TopicDescription altered,
+        client::call_message(impl_->core, request, impl_->deadline(timeout), Retry::once));
+    return client::from_wire(altered);
+}
+
 Status Client::delete_topic(std::string_view name, Timeout timeout) {
     if (!impl_) {
         return closed_client(Retry::once);
@@ -267,6 +280,17 @@ Status Client::leave_group(std::string_view group, std::string_view member_id, T
                                               .member_id = std::string(member_id)};
     RIVET_TRY(client::call_message(impl_->core, request, impl_->deadline(timeout), Retry::once));
     return {};
+}
+
+Result<GroupInfo> Client::describe_group(std::string_view group, Timeout timeout) {
+    if (!impl_) {
+        return closed_client(Retry::safe);
+    }
+    const protocol::DescribeGroupRequest request{.group = std::string(group)};
+    RIVET_ASSIGN_OR_RETURN(
+        const protocol::DescribeGroupResponse described,
+        client::call_message(impl_->core, request, impl_->deadline(timeout), Retry::safe));
+    return client::from_wire(group, described);
 }
 
 Result<ServerStatus> Client::server_status(Timeout timeout) {

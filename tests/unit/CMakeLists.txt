@@ -45,6 +45,7 @@ rivet_add_gtest(rivet_catalog_test
 rivet_add_gtest(rivet_protocol_test
   LABEL unit
   SOURCES
+    protocol/admin_messages_test.cpp
     protocol/allocation_probe.cpp
     protocol/auth_messages_test.cpp
     protocol/body_codec_test.cpp

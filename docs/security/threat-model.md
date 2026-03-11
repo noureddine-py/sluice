@@ -98,6 +98,7 @@ principal, on topics, groups and the cluster, by exact name, by prefix
 | Request | Needs |
 | --- | --- |
 | CreateTopic, DeleteTopic | `topic_create`, `topic_delete` on the topic |
+| AlterTopicConfig | `topic_alter` on the topic |
 | DescribeTopic, ListOffsets | `topic_describe` on the topic |
 | ListTopics | `cluster = list_topics`; only topics the principal may describe are listed |
 | Publish | `topic_publish` on the topic |
@@ -107,11 +108,11 @@ principal, on topics, groups and the cluster, by exact name, by prefix
 | Heartbeat, LeaveGroup | `group_consume` on the group |
 | CommitOffsets | `group_commit` on the group, and `topic_consume` on every topic committed |
 | FetchCommittedOffsets | `group_describe` on the group, and `topic_describe` on every topic named; a request for every position omits topics the principal may not describe |
+| DescribeGroup | `group_describe` on the group; positions of topics the principal may not describe are omitted |
 | ServerStatus | `cluster = status` |
 
 Every topic grant implies `topic_describe` on the same names, and
-`group_consume` and `group_commit` imply `group_describe`. `topic_alter`
-is accepted in the file but no request uses it yet.
+`group_consume` and `group_commit` imply `group_describe`.
 
 **Existence.** The decision is made from the request alone, before the broker
 is asked anything. A principal without permission gets `permission_denied`
