@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <format>
-#include <fstream>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -17,6 +16,7 @@
 #include "operations/log_reader.hpp"
 #include "operations/verify.hpp"
 #include "support/batches.hpp"
+#include "support/file_damage.hpp"
 #include "support/temp_dir.hpp"
 
 namespace rivet::operations {
@@ -24,15 +24,6 @@ namespace {
 
 namespace fs = std::filesystem;
 using ::testing::HasSubstr;
-
-void flip_byte(const fs::path& file, std::uint64_t position) {
-    std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
-    f.seekg(static_cast<std::streamoff>(position));
-    char c = 0;
-    f.get(c);
-    f.seekp(static_cast<std::streamoff>(position));
-    f.put(static_cast<char>(c ^ 0x5A));
-}
 
 class RepairTest : public ::testing::Test {
   protected:
@@ -95,7 +86,7 @@ TEST_F(RepairTest, RepairKeepsEverythingButTheDamagedRecords) {
     const std::vector<Batch> victim = batches(segments[1]);
     ASSERT_GE(victim.size(), 3U);
     const Batch& bad = victim[1];
-    flip_byte(segments[1], bad.position + 70);
+    test::flip_byte(segments[1], bad.position + 70);
 
     // Plan: nothing changes yet.
     const auto damaged_tree = test::snapshot_tree(root_);
@@ -191,7 +182,7 @@ TEST_F(RepairTest, ApplyRefusesWhileTheServerHoldsTheDirectory) {
 TEST_F(RepairTest, JsonReportDescribesThePlan) {
     const auto segments = test::segment_files(orders0());
     const std::vector<Batch> victim = batches(segments[1]);
-    flip_byte(segments[1], victim[1].position + 70);
+    test::flip_byte(segments[1], victim[1].position + 70);
     const std::string json = render_json(run({}));
     EXPECT_THAT(json,
                 ::testing::StartsWith("{\"schema_version\":1,\"tool\":\"rivet-admin repair\""));

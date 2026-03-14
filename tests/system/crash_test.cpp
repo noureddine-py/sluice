@@ -15,6 +15,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "support/file_damage.hpp"
 #include "system/system_fixture.hpp"
 
 namespace rivet::test {
@@ -184,12 +185,7 @@ TEST_F(SystemTest, MidLogCorruptionMakesOnlyThatPartitionUnavailable) {
     ASSERT_EQ(rivetd->stop(SIGTERM), (ExitStatus{.exited = true, .code = 0}));
 
     // Inside the first batch's records; four valid batches follow.
-    {
-        std::fstream f(active_segment(data_, created->topic_id, 0),
-                       std::ios::in | std::ios::out | std::ios::binary);
-        f.seekp(32 + 64 + 10);
-        f.put('\x7F');
-    }
+    test::flip_byte(active_segment(data_, created->topic_id, 0), 32 + 64 + 10);
 
     RivetdProcess damaged(tmp_.path(), {.data_dir = data_, .create_data_dir = false});
     ASSERT_TRUE(damaged.wait_listening()) << damaged.describe();

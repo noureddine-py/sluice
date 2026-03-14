@@ -8,6 +8,7 @@
 #include "operations/json_writer.hpp"
 #include "operations/record_export.hpp"
 #include "storage/segment.hpp"
+#include "support/file_damage.hpp"
 #include "support/temp_dir.hpp"
 
 namespace rivet::operations {
@@ -103,11 +104,7 @@ TEST_F(ExportTest, RejectsUnknownTopicsPartitionsAndEmptyRanges) {
 TEST_F(ExportTest, StopsAtDamageAndSaysSo) {
     const fs::path dir = test::partition_dir(root_, topic_id("orders"), 0);
     const fs::path sealed = test::segment_files(dir)[1];
-    {
-        std::fstream f(sealed, std::ios::in | std::ios::out | std::ios::binary);
-        f.seekp(32 + 70);
-        f.put('\x7F');
-    }
+    test::flip_byte(sealed, 32 + 70);
     std::vector<std::string> lines;
     const auto summary = run({.topic = "orders", .partition = 0}, lines);
     ASSERT_TRUE(summary.ok());

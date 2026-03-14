@@ -11,6 +11,7 @@
 
 #include "operations/fixture.hpp"
 #include "storage/segment.hpp"
+#include "support/file_damage.hpp"
 #include "support/temp_dir.hpp"
 
 namespace rivet::test {
@@ -162,11 +163,7 @@ TEST_F(AdminCliTest, BackupVerifyAndRestoreRoundTrip) {
     // Damage one backed-up file: both verify and restore name it and refuse.
     const fs::path segment =
         fs::path(backup) / "topics" / "1" / "0" / storage::segment_file_name(0);
-    {
-        std::fstream f(segment, std::ios::in | std::ios::out | std::ios::binary);
-        f.seekp(50);
-        f.put('\x02');
-    }
+    test::flip_byte(segment, 50);
     r = run_admin({"backup", "--verify", backup});
     EXPECT_EQ(r.exit_code, kFindings);
     EXPECT_THAT(r.out, HasSubstr("topics/1/0/" + storage::segment_file_name(0)));

@@ -17,6 +17,7 @@
 #include "storage/recovery_checkpoint.hpp"
 #include "storage/repair.hpp"
 #include "storage/segment.hpp"
+#include "support/file_damage.hpp"
 #include "support/manual_clock.hpp"
 #include "support/temp_dir.hpp"
 
@@ -25,15 +26,6 @@ namespace {
 
 namespace fs = std::filesystem;
 using ::testing::HasSubstr;
-
-void flip_byte(const fs::path& file, std::uint64_t position) {
-    std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
-    f.seekg(static_cast<std::streamoff>(position));
-    char c = 0;
-    f.get(c);
-    f.seekp(static_cast<std::streamoff>(position));
-    f.put(static_cast<char>(c ^ 0x5A));
-}
 
 void append_bytes(const fs::path& file, std::string_view bytes) {
     std::ofstream f(file, std::ios::binary | std::ios::app);
@@ -119,7 +111,7 @@ TEST_F(VerifyTest, DetectsMidLogCorruptionInTheActiveSegment) {
     const fs::path active = test::segment_files(orders0()).back();
     const auto positions = batch_positions(active);
     ASSERT_GE(positions.size(), 2U) << "the fixture leaves several batches in the active segment";
-    flip_byte(active, positions[0] + 70);  // inside the first batch's records
+    test::flip_byte(active, positions[0] + 70);  // inside the first batch's records
 
     const VerifyReport report = verify();
     const Finding* f = find(report, "mid-log corruption");
@@ -133,7 +125,7 @@ TEST_F(VerifyTest, DetectsMidLogCorruptionInTheActiveSegment) {
 
 TEST_F(VerifyTest, DetectsDamageInASealedSegment) {
     const fs::path sealed = test::segment_files(orders0()).front();
-    flip_byte(sealed, batch_positions(sealed)[0] + 70);
+    test::flip_byte(sealed, batch_positions(sealed)[0] + 70);
     const VerifyReport report = verify();
     const Finding* f = find(report, "sealed segment is damaged");
     ASSERT_NE(f, nullptr) << render_text(report);
@@ -155,7 +147,7 @@ TEST_F(VerifyTest, ReportsARejectedIndexAndAnIndexThatMisdirectsReads) {
     const auto segments = test::segment_files(orders0());
     fs::path rejected = segments[0];
     rejected.replace_extension(".idx");
-    flip_byte(rejected, 40);  // an entry: the entries checksum fails
+    test::flip_byte(rejected, 40);  // an entry: the entries checksum fails
 
     // A second index with valid checksums whose entry points mid-batch.
     const std::uint64_t base = test::segment_base(segments[1]);
@@ -201,7 +193,7 @@ TEST_F(VerifyTest, ChecksCompressedBatchesInFull) {
     const VerifyReport clean = verify();
     EXPECT_TRUE(clean.clean()) << render_text(clean);
 
-    flip_byte(first, scan->batch_starts.front().position + record::kBatchHeaderSize + 8);
+    test::flip_byte(first, scan->batch_starts.front().position + record::kBatchHeaderSize + 8);
     const VerifyReport damaged = verify();
     const Finding* f = find(damaged, "sealed segment is damaged");
     ASSERT_NE(f, nullptr) << render_text(damaged);
@@ -428,7 +420,7 @@ TEST_F(VerifyTest, DamageInsideTheCheckpointedPrefixIsAnError) {
     const std::vector<std::uint64_t> positions = batch_positions(active);
     ASSERT_FALSE(positions.empty());
     // The last batch: without the checkpoint this would be a torn tail.
-    flip_byte(active, fs::file_size(active) - 2);
+    test::flip_byte(active, fs::file_size(active) - 2);
     const VerifyReport report = verify();
     const Finding* f = find(report, "inside the");
     ASSERT_NE(f, nullptr) << render_text(report);
@@ -444,7 +436,7 @@ TEST_F(VerifyTest, AStaleOrDamagedCheckpointIsAWarning) {
         orders0() / storage::checkpoint_file_name(test::segment_base(segments.back()));
     fs::copy_file(active_ckp,
                   orders0() / storage::checkpoint_file_name(test::segment_base(segments[0])));
-    flip_byte(active_ckp, 12);
+    test::flip_byte(active_ckp, 12);
     const VerifyReport report = verify();
     const Finding* stale = find(report, "not the active one");
     const Finding* invalid = find(report, "recovery checkpoint is invalid");
@@ -462,7 +454,7 @@ TEST_F(VerifyTest, DamageBeforeTheLastCheckpointedBatchIsFoundOnRead) {
     const fs::path active = test::segment_files(orders0()).back();
     const std::vector<std::uint64_t> positions = batch_positions(active);
     ASSERT_GE(positions.size(), 2U);
-    flip_byte(active, positions[0] + 70);
+    test::flip_byte(active, positions[0] + 70);
     const VerifyReport report = verify();
     const Finding* f = find(report, "startup does not scan it");
     ASSERT_NE(f, nullptr) << render_text(report);

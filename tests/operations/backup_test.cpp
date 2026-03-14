@@ -13,6 +13,7 @@
 #include "operations/verify.hpp"
 #include "record/batch_format.hpp"
 #include "support/fault_injection_file_system.hpp"
+#include "support/file_damage.hpp"
 #include "support/temp_dir.hpp"
 
 namespace rivet::operations {
@@ -112,11 +113,7 @@ TEST_F(BackupTest, ATornTailIsLeftOutOfTheBackup) {
 TEST_F(BackupTest, BackupRefusesADamagedSourceAndAnExistingDestination) {
     const fs::path dir = test::partition_dir(root_, topic_id("orders"), 0);
     const fs::path sealed = test::segment_files(dir)[0];
-    {
-        std::fstream f(sealed, std::ios::in | std::ios::out | std::ios::binary);
-        f.seekp(32 + 70);
-        f.put('\x7F');
-    }
+    test::flip_byte(sealed, 32 + 70);
     const BackupOutcome refused = backup();
     EXPECT_FALSE(refused.completed);
     ASSERT_NE(find(refused.findings, fs::relative(sealed, root_).generic_string()), nullptr);
@@ -137,11 +134,7 @@ TEST_F(BackupTest, ADamagedBackupFileIsNamedAndNotRestored) {
                      [](const ManifestFile& f) { return f.path.starts_with("topics/"); });
     ASSERT_NE(segment, outcome.manifest.files.end());
     const std::string victim = segment->path;
-    {
-        std::fstream f(backup_ / victim, std::ios::in | std::ios::out | std::ios::binary);
-        f.seekp(40);
-        f.put('\x01');
-    }
+    test::flip_byte(backup_ / victim, 40);
     const auto check = verify_backup(fs_, backup_).value();
     EXPECT_FALSE(check.ok());
     const Finding* f = find(check.findings, victim);
