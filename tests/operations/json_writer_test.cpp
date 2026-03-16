@@ -2,6 +2,8 @@
 
 #include "operations/json_writer.hpp"
 
+#include <limits>
+
 #include <gtest/gtest.h>
 
 namespace rivet::operations {
@@ -18,6 +20,14 @@ TEST(JsonWriterTest, Base64MatchesRfc4648Vectors) {
     for (const auto& [plain, encoded] : vectors) {
         EXPECT_EQ(base64_encode(as_bytes(plain)), encoded) << plain;
     }
+}
+
+TEST(JsonWriterTest, RealsRoundTripAndNonFiniteValuesBecomeNull) {
+    std::string out;
+    JsonWriter w(out);
+    w.begin_array().real(0.1).real(1e21).real(-2.5).real(std::numeric_limits<double>::quiet_NaN());
+    w.real(std::numeric_limits<double>::infinity()).end_array();
+    EXPECT_EQ(out, "[0.1,1e+21,-2.5,null,null]");
 }
 
 TEST(JsonWriterTest, SeparatesMembersAndEscapesStrings) {

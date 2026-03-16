@@ -51,3 +51,7 @@ endif()
 if(RIVET_BUILD_FUZZERS)
   add_subdirectory(fuzz)
 endif()
+
+if(RIVET_BUILD_BENCH)
+  add_subdirectory(bench)
+endif()

@@ -28,6 +28,9 @@ class JsonWriter {
     JsonWriter& string(std::string_view value);
     JsonWriter& number(std::uint64_t value);
     JsonWriter& number(std::int64_t value);
+    // Shortest round-trip form; NaN and infinities, which JSON cannot
+    // represent, are written as null.
+    JsonWriter& real(double value);
     JsonWriter& boolean(bool value);
     JsonWriter& null();
     // A base64 string of `data` (RFC 4648, with padding).

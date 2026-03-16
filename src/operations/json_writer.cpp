@@ -1,5 +1,6 @@
 #include "operations/json_writer.hpp"
 
+#include <cmath>
 #include <format>
 
 #include "base/assert.hpp"
@@ -94,6 +95,15 @@ JsonWriter& JsonWriter::number(std::uint64_t value) {
 JsonWriter& JsonWriter::number(std::int64_t value) {
     separate();
     out_->append(std::to_string(value));
+    return *this;
+}
+
+JsonWriter& JsonWriter::real(double value) {
+    if (!std::isfinite(value)) {
+        return null();
+    }
+    separate();
+    out_->append(std::format("{}", value));
     return *this;
 }
 
