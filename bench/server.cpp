@@ -3,7 +3,6 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>
-#include <cstring>
 #include <fcntl.h>
 #include <format>
 #include <fstream>
@@ -25,6 +24,13 @@ namespace {
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
+
+std::string read_file(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream out;
+    out << in.rdbuf();
+    return out.str();
+}
 
 std::optional<int> wait_exit(pid_t pid, Clock::time_point deadline) {
     for (;;) {
@@ -108,10 +114,9 @@ Result<std::unique_ptr<SpawnedServer>> SpawnedServer::start(const SpawnOptions& 
     while (!fs::exists(ready)) {
         if (const auto code = wait_exit(pid, Clock::now()); code) {
             server->pid_ = -1;
-            std::ifstream in(server->log_);
-            const std::string log((std::istreambuf_iterator<char>(in)), {});
             return make_error(ErrorCode::unavailable,
-                              "rivetd exited with {} before it was ready: {}", *code, log);
+                              "rivetd exited with {} before it was ready: {}", *code,
+                              read_file(server->log_));
         }
         if (Clock::now() >= until) {
             return make_error(ErrorCode::timed_out, "rivetd was not ready within {} ms",
@@ -120,11 +125,7 @@ Result<std::unique_ptr<SpawnedServer>> SpawnedServer::start(const SpawnOptions& 
         std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
     server->startup_ = Clock::now() - started;
-    const std::string port = [&] {
-        std::ifstream in(ready);
-        return std::string((std::istreambuf_iterator<char>(in)), {});
-    }();
-    std::istringstream lines(port);
+    std::istringstream lines(read_file(ready));
     for (std::string line; std::getline(lines, line);) {
         if (line.starts_with("port=")) {
             server->port_ = static_cast<std::uint16_t>(std::stoul(line.substr(5)));
