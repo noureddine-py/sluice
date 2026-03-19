@@ -317,9 +317,12 @@ Status run_publish(const Target& target, const Timing& timing, const PublishPara
                 std::mutex mu;
                 std::condition_variable cv;
                 std::deque<Clock::time_point> arrivals;
-                bool saturated = false;
+                // In-window arrivals never sent: refused by a full backlog (one
+                // second of arrivals), or still queued when the drain gave up.
+                std::uint64_t dropped = 0;
                 const std::size_t backlog_limit =
-                    std::max<std::size_t>(1'000, static_cast<std::size_t>(params.rate * 2));
+                    std::max<std::size_t>(100, static_cast<std::size_t>(params.rate));
+                constexpr auto kDrain = std::chrono::seconds(10);
 
                 std::vector<std::thread> threads;
                 threads.reserve(workers + 1);
@@ -336,7 +339,9 @@ Status run_publish(const Target& target, const Timing& timing, const PublishPara
                                 cv.wait(lock, [&] {
                                     return !arrivals.empty() || window.phase.load() == kDone;
                                 });
-                                if (arrivals.empty()) {
+                                if (arrivals.empty()
+                                    || (window.phase.load() == kDone
+                                        && Clock::now() > window.measure_end + kDrain)) {
                                     return;
                                 }
                                 intended = arrivals.front();
@@ -347,21 +352,29 @@ Status run_publish(const Target& target, const Timing& timing, const PublishPara
                             const int started_in = window.phase.load();
                             const auto result = client.publish(topic, partition, records);
                             const auto done = Clock::now();
-                            // Open loop: by intended start, wherever it completes.
-                            // Closed loop: requests issued and completed inside it.
-                            const bool counts =
+                            // Which latencies are sampled. Closed loop: requests
+                            // issued and completed inside the window. Open loop:
+                            // requests intended inside it, wherever they complete,
+                            // so a backlog's queueing time is charged in full.
+                            const bool sampled =
                                 params.model == LoadModel::open
                                     ? window.covers(intended)
                                     : started_in == kMeasure && window.phase.load() == kMeasure;
-                            if (!counts) {
+                            // Throughput counts acknowledgements inside the window
+                            // (for the closed loop the same requests as above).
+                            const bool acknowledged_in_window =
+                                params.model == LoadModel::open ? window.covers(done) : sampled;
+                            Throughput& tp = totals[t];
+                            if (result.ok() && acknowledged_in_window) {
+                                tp.records += batch;
+                                tp.bytes += static_cast<std::uint64_t>(batch) * size;
+                            }
+                            if (!sampled) {
                                 continue;
                             }
-                            Throughput& tp = totals[t];
                             ++tp.requests;
                             if (result.ok()) {
                                 hist[t].record(ns(done - intended));
-                                tp.records += batch;
-                                tp.bytes += static_cast<std::uint64_t>(batch) * size;
                             } else {
                                 ++tp.errors;
                                 if (tp.first_error.empty()) {
@@ -381,8 +394,12 @@ Status run_publish(const Target& target, const Timing& timing, const PublishPara
                             std::this_thread::sleep_until(next);
                             const std::scoped_lock lock(mu);
                             if (arrivals.size() >= backlog_limit) {
-                                saturated = true;
-                                continue;  // dropped; the run is reported as saturated
+                                // Never sent, so never measured: reported, and the
+                                // run's latencies understate what callers would see.
+                                if (window.covers(next)) {
+                                    ++dropped;
+                                }
+                                continue;
                             }
                             arrivals.push_back(next);
                             cv.notify_one();
@@ -392,14 +409,15 @@ Status run_publish(const Target& target, const Timing& timing, const PublishPara
                 }
                 std::optional<ServerWindow> server_window;
                 window.run(timing, target, [&](ServerWindow& s) { server_window.emplace(s); });
-                {
-                    const std::scoped_lock lock(mu);
-                    arrivals.clear();
-                }
+                // Workers drain the arrivals already scheduled: they fall in the
+                // window, and leaving them out would hide the slowest requests.
                 cv.notify_all();
                 for (std::thread& th : threads) {
                     th.join();
                 }
+                dropped += static_cast<std::uint64_t>(
+                    std::count_if(arrivals.begin(), arrivals.end(),
+                                  [&](Clock::time_point a) { return window.covers(a); }));
 
                 Histogram merged;
                 Throughput total;
@@ -420,7 +438,8 @@ Status run_publish(const Target& target, const Timing& timing, const PublishPara
                 w.begin_object();
                 write_throughput(w, total, secs);
                 if (params.model == LoadModel::open) {
-                    w.key("saturated").boolean(saturated);
+                    w.key("dropped_arrivals").number(dropped);
+                    w.key("saturated").boolean(dropped > 0);
                 }
                 write_latency(w, "ack_latency_ns", merged, true);
                 if (server_window) {
@@ -439,10 +458,12 @@ Status run_publish(const Target& target, const Timing& timing, const PublishPara
             const Stats r = stats_of(rates);
             const Stats m = stats_of(mibs);
             *report.summary += std::format(
-                "publish {:>6} B x {:>4} rec/batch {:>5}: {:>10.0f} rec/s (sd {:.0f}) {:>8.2f} "
-                "MiB/s; ack {}\n",
-                size, batch, to_string(params.durability), r.mean, r.stddev, m.mean,
-                latency_text(all));
+                "publish {:>6} B x {:>4} rec/batch {:<11} {}x{} {:<6} {:>9.0f} rec/s (sd {:.0f}) "
+                "{:>7.2f} MiB/s; ack {}\n",
+                size, batch, to_string(params.durability), params.producers, params.in_flight,
+                params.model == LoadModel::open ? std::format("open@{:.0f}", params.rate)
+                                                : std::string("closed"),
+                r.mean, r.stddev, m.mean, latency_text(all));
         }
     }
     return {};
@@ -603,6 +624,7 @@ Status run_end_to_end(const Target& target, const Timing& timing, const EndToEnd
     w.key("repetitions").begin_array();
     std::vector<double> rates;
     Histogram all;
+    std::uint64_t missing_total = 0;  // sent in a window, not received within the drain time
     const auto epoch = Clock::now();
     for (int rep = 0; rep < timing.repetitions; ++rep) {
         RIVET_ASSIGN_OR_RETURN(
@@ -625,14 +647,20 @@ Status run_end_to_end(const Target& target, const Timing& timing, const EndToEnd
         std::uint64_t received = 0;
         std::uint64_t sent = 0;
         std::uint64_t send_errors = 0;
+        // How many records the sender scheduled inside the window, published
+        // once the window has closed; the receiver waits for all of them.
+        std::atomic<std::uint64_t> expected{0};
+        std::atomic<bool> expected_known{false};
         const std::string pad = payload(params.payload_bytes, timing.seed);
         std::thread sender([&] {
             Arrivals schedule(params.rate, timing.seed * 104729 + static_cast<std::uint64_t>(rep));
             std::vector<std::future<Result<RecordMetadata>>> pending;
+            std::vector<Clock::time_point> intended;
             auto next = Clock::now();
             while (window.phase.load() != kDone) {
                 next += schedule.next();
                 std::this_thread::sleep_until(next);
+                intended.push_back(next);
                 // The intended send time travels in the record; the latency
                 // includes any time send() blocked (no coordinated omission).
                 const std::uint64_t stamp = ns(next - epoch);
@@ -642,6 +670,10 @@ Status run_end_to_end(const Target& target, const Timing& timing, const EndToEnd
                 pending.push_back(producer.send(topic, Record{.value = std::move(value)}));
                 ++sent;
             }
+            expected.store(static_cast<std::uint64_t>(
+                std::count_if(intended.begin(), intended.end(),
+                              [&](Clock::time_point t) { return window.covers(t); })));
+            expected_known.store(true);
             (void)producer.flush(std::chrono::seconds(30));
             for (auto& f : pending) {
                 if (!f.get().ok()) {
@@ -650,7 +682,16 @@ Status run_end_to_end(const Target& target, const Timing& timing, const EndToEnd
             }
         });
         std::thread receiver([&] {
-            while (window.phase.load() != kDone) {
+            constexpr auto kDrain = std::chrono::seconds(10);
+            for (;;) {
+                if (window.phase.load() == kDone) {
+                    if (expected_known.load() && received >= expected.load()) {
+                        return;
+                    }
+                    if (Clock::now() > window.measure_end + kDrain) {
+                        return;  // the shortfall is reported
+                    }
+                }
                 auto messages = consumer.poll(std::chrono::milliseconds(50));
                 const auto now = Clock::now();
                 if (!messages.ok()) {
@@ -682,7 +723,11 @@ Status run_end_to_end(const Target& target, const Timing& timing, const EndToEnd
         w.begin_object();
         w.key("seconds").real(secs);
         w.key("records_sent").number(sent);
+        w.key("records_sent_in_window").number(expected.load());
         w.key("records_received_in_window").number(received);
+        const std::uint64_t missing = expected.load() > received ? expected.load() - received : 0;
+        missing_total += missing;
+        w.key("records_missing").number(missing);
         w.key("send_errors").number(send_errors);
         w.key("records_per_second").real(static_cast<double>(received) / secs);
         write_latency(w, "end_to_end_latency_ns", hist, true);
@@ -697,9 +742,9 @@ Status run_end_to_end(const Target& target, const Timing& timing, const EndToEnd
     write_latency(w, "end_to_end_latency_ns", all, false);
     w.end_object();
     w.end_object();
-    *report.summary +=
-        std::format("end-to-end {:>6} B at {:.0f} rec/s {:>5}: {}\n", params.payload_bytes,
-                    params.rate, to_string(params.durability), latency_text(all));
+    *report.summary += std::format("end-to-end {:>6} B at {:.0f} rec/s {:<11} {}; {} missing\n",
+                                   params.payload_bytes, params.rate, to_string(params.durability),
+                                   latency_text(all), missing_total);
     return {};
 }
 
