@@ -33,7 +33,7 @@ workloads:
   publish        publish throughput and acknowledgement latency
   fetch          fetch throughput over preloaded partitions
   e2e            producer-to-consumer latency (SDK Producer and Consumer, open loop)
-  slow-consumer  a consumer paced below the publish rate: lag, server RSS, outbound bytes
+  slow-consumer  a paced consumer and stalled readers: lag, server RSS, outbound bytes
   retention      size retention removing segments while readers fetch
   recovery       rivetd startup-to-ready time on data directories of increasing size
 
@@ -57,6 +57,8 @@ e2e:      --payload-bytes N (100) --rate RECORDS_PER_SECOND (2000) --partitions 
           --durability D (fsync) --linger-ms N (1)
 slow-consumer: --payload-bytes N (1000) --producers N (2)
           --consume-rate RECORDS_PER_SECOND (2000) --fetch-bytes N (65536)
+          --stalled-readers N (2) --stalled-requests N (64): connections that
+          pipeline 1 MiB fetches and never read (plaintext servers only)
 retention: --payload-bytes N (1000) --segment-bytes N (1048576)
           --retention-bytes N (4194304) --producers N (1) --readers N (2)
 recovery: --log-mib LIST (0,64,256) --segment-mib N (64)
@@ -254,6 +256,14 @@ int main(int argc, char** argv) {
         slow.producers = o.number<std::uint32_t>("--producers", slow.producers);
         slow.consume_rate = o.number<double>("--consume-rate", slow.consume_rate);
         slow.fetch_bytes = o.number<std::uint32_t>("--fetch-bytes", slow.fetch_bytes);
+        slow.stalled_readers = o.number<std::uint32_t>("--stalled-readers", slow.stalled_readers);
+        slow.stalled_requests =
+            o.number<std::uint32_t>("--stalled-requests", slow.stalled_requests);
+        // One run, recorded as a time series.
+        if (o.has("--repetitions") && timing.repetitions != 1) {
+            o.fail("slow-consumer runs once and records a time series; --repetitions must be 1");
+        }
+        timing.repetitions = 1;
     } else if (workload == "retention") {
         retention.payload_bytes = o.number<std::size_t>("--payload-bytes", retention.payload_bytes);
         retention.segment_bytes =

@@ -79,6 +79,11 @@ struct SlowConsumerParams {
     std::uint32_t producers = 2;
     double consume_rate = 2'000;  // records per second
     std::uint32_t fetch_bytes = 64U << 10U;
+    // Connections that pipeline fetches and never read (stalled_reader.hpp),
+    // opened once the warm-up is over.
+    std::uint32_t stalled_readers = 2;
+    std::uint32_t stalled_requests = 64;  // per stalled reader
+    std::uint32_t stalled_fetch_bytes = 1U << 20U;
 };
 [[nodiscard]] Status run_slow_consumer(const Target& target, const Timing& timing,
                                        const SlowConsumerParams& params, const Report& report);

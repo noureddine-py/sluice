@@ -21,6 +21,7 @@
 #include "environment.hpp"
 #include "histogram.hpp"
 #include "server.hpp"
+#include "stalled_reader.hpp"
 
 namespace rivet::bench {
 namespace {
@@ -799,9 +800,35 @@ Status run_slow_consumer(const Target& target, const Timing& timing,
     w.key("producers").number(std::uint64_t{params.producers});
     w.key("consume_records_per_second").real(params.consume_rate);
     w.key("consumer_fetch_max_bytes").number(std::uint64_t{params.fetch_bytes});
+    w.key("stalled_readers").number(std::uint64_t{params.stalled_readers});
+    w.key("stalled_requests_per_reader").number(std::uint64_t{params.stalled_requests});
+    w.key("stalled_fetch_max_bytes").number(std::uint64_t{params.stalled_fetch_bytes});
     w.end_object();
-    w.key("samples").begin_array();
     std::this_thread::sleep_for(timing.warmup);
+    // 0 when the server is not sampled (GCC misjudges an optional here).
+    std::uint64_t rss_before = 0;
+    if (target.pid) {
+        if (const auto s = sample_process(*target.pid)) {
+            rss_before = s->rss_kib;
+        }
+    }
+    std::vector<StalledReader> stalled;
+    for (std::uint32_t i = 0; i < params.stalled_readers; ++i) {
+        auto reader = StalledReader::open(target.client, topic, 0, params.stalled_requests,
+                                          params.stalled_fetch_bytes);
+        if (!reader.ok()) {
+            stop.store(true);
+            for (std::thread& t : threads) {
+                t.join();
+            }
+            return with_context(reader.error(), "opening a stalled reader");
+        }
+        stalled.push_back(std::move(reader).value());
+    }
+    if (rss_before > 0) {
+        w.key("server_rss_kib_before_stalled_readers").number(rss_before);
+    }
+    w.key("samples").begin_array();
     const auto start = Clock::now();
     std::uint64_t max_rss = 0;
     std::uint64_t min_rss = ~std::uint64_t{0};
@@ -841,6 +868,7 @@ Status run_slow_consumer(const Target& target, const Timing& timing,
     for (std::thread& t : threads) {
         t.join();
     }
+    stalled.clear();
     w.end_array();
     w.key("summary").begin_object();
     w.key("seconds").real(secs);
@@ -855,9 +883,11 @@ Status run_slow_consumer(const Target& target, const Timing& timing,
     w.end_object();
     *report.summary += std::format(
         "slow consumer: produced {:.0f} rec/s, consumer paced at {:.0f} rec/s, final lag {} "
-        "records; server RSS {}..{} KiB; outbound queued max {:.0f} B\n",
+        "records; {} stalled readers x {} fetches of {} B: outbound queued max {:.0f} B; "
+        "server RSS {} KiB before them, {}..{} KiB after\n",
         static_cast<double>(produced_in_window) / secs, params.consume_rate, last_lag,
-        max_rss > 0 ? min_rss : 0, max_rss, max_outbound);
+        params.stalled_readers, params.stalled_requests, params.stalled_fetch_bytes, max_outbound,
+        rss_before, max_rss > 0 ? min_rss : 0, max_rss);
     return {};
 }
 
