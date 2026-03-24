@@ -3,9 +3,10 @@
 // The real rivetd and rivet-admin binaries as child processes, for
 // process-level acceptance tests (docs/engineering/acceptance.md).
 //
-// A RivetdProcess writes a configuration file, starts rivetd with it, and
-// learns the ports it chose (port 0) from its `server_listening` and
-// `metrics_listening` log lines. Readiness is GET /readyz answering 200.
+// A RivetdProcess writes a configuration file, starts rivetd with it and
+// --ready-file, and learns the ports it chose (port 0) from the ready file,
+// which rivetd writes atomically once both listeners are bound. Readiness is
+// GET /readyz answering 200.
 // Every wait has a deadline; child exits are waited for with a pidfd, never
 // a fixed sleep. A child is killed (SIGKILL) when its handle is destroyed,
 // and also if the test process itself dies (PR_SET_PDEATHSIG), so a failed
@@ -62,9 +63,9 @@ class RivetdProcess {
     RivetdProcess& operator=(const RivetdProcess&) = delete;
     ~RivetdProcess();
 
-    // Waits for both listening log lines and for /readyz to answer 200.
+    // Waits for the ready file and for /readyz to answer 200.
     [[nodiscard]] bool wait_ready(std::chrono::milliseconds deadline = kProcessDeadline);
-    // Waits for both listening lines only (a server that starts not ready).
+    // Waits for the ready file only (a server that starts not ready).
     [[nodiscard]] bool wait_listening(std::chrono::milliseconds deadline = kProcessDeadline);
 
     [[nodiscard]] int pid() const noexcept { return pid_; }
@@ -88,6 +89,7 @@ class RivetdProcess {
     std::optional<ExitStatus> reap(std::chrono::milliseconds deadline);
 
     std::filesystem::path config_;
+    std::filesystem::path ready_;
     std::filesystem::path stderr_;
     int pid_ = -1;
     int pidfd_ = -1;

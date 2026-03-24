@@ -3,10 +3,15 @@
 // restored directory serves the same topics, records and positions.
 
 #include <csignal>
+#include <fstream>
+#include <future>
 #include <map>
+#include <sstream>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+
+#include <rivet/producer.hpp>
 
 #include "system/system_fixture.hpp"
 
@@ -16,26 +21,26 @@ namespace {
 using ::testing::HasSubstr;
 
 struct Observed {
-    std::map<std::string, protocol::TopicConfig> configs;
+    std::map<std::string, TopicConfig> configs;
     std::map<std::pair<std::string, std::uint32_t>, std::vector<ConsumedRecord>> records;
     std::map<std::pair<std::string, std::uint32_t>, std::optional<std::uint64_t>> positions;
 };
 
-Observed observe(WireSession& session) {
+Observed observe(Client& client) {
     Observed out;
     for (const auto& [topic, partitions] :
          std::vector<std::pair<std::string, std::uint32_t>>{{"orders", 2}, {"zipped", 1}}) {
-        const auto described = session.describe(topic);
+        const auto described = client.describe_topic(topic);
         EXPECT_TRUE(described.ok());
         if (described.ok()) {
             out.configs[topic] = described->config;
         }
         for (std::uint32_t p = 0; p < partitions; ++p) {
-            auto records = session.read_all(topic, p);
+            auto records = read_all(client, topic, p);
             EXPECT_TRUE(records.ok());
             out.records[{topic, p}] =
                 records.ok() ? std::move(records).value() : std::vector<ConsumedRecord>{};
-            const auto position = session.committed("billing", topic, p);
+            const auto position = committed(client, "billing", topic, p);
             EXPECT_TRUE(position.ok());
             out.positions[{topic, p}] = position.value_or(std::nullopt);
         }
@@ -47,31 +52,57 @@ TEST_F(SystemTest, ABackupRestoredIntoANewDirectoryServesTheSameDataAndPositions
     auto rivetd = start();
     ASSERT_NE(rivetd, nullptr);
     Observed before;
+    std::uint64_t zipped_id = 0;
     {
-        auto session = WireSession::open(rivetd->port());
-        ASSERT_TRUE(session->create_topic("orders", 2).ok());
-        ASSERT_TRUE(
-            session->create_topic("zipped", 1, {.durability = protocol::Durability::os_buffered})
-                .ok());
+        auto client = connect(rivetd->port());
+        ASSERT_TRUE(client.ok()) << client.error().to_string();
+        ASSERT_TRUE(client->create_topic("orders", 2).ok());
+        const auto zipped_topic =
+            client->create_topic("zipped", 1, TopicSettings{.durability = Durability::os_buffered});
+        ASSERT_TRUE(zipped_topic.ok());
+        zipped_id = zipped_topic->topic_id;
+        // zstd batches come from the Producer: the restore must carry them unchanged.
+        auto zipper = Producer::create(client_options(rivetd->port()),
+                                       ProducerOptions{.compression = Compression::zstd});
+        ASSERT_TRUE(zipper.ok()) << zipper.error().to_string();
+        std::vector<std::future<Result<RecordMetadata>>> zipped;
         for (int b = 0; b < 12; ++b) {
             const std::string text = "batch-" + std::to_string(b) + std::string(64, 'x');
             ASSERT_TRUE(
-                session->publish("orders", static_cast<std::uint32_t>(b % 2), {text, text + "!"})
+                publish(*client, "orders", static_cast<std::uint32_t>(b % 2), {text, text + "!"})
                     .ok());
-            ASSERT_TRUE(
-                session->publish("zipped", 0, {text, text, text}, record::Compression::zstd).ok());
+            for (int r = 0; r < 3; ++r) {
+                zipped.push_back(zipper->send("zipped", 0, Record{.value = text}));
+            }
         }
-        const auto member = session->join("billing", {"orders", "zipped"});
+        ASSERT_TRUE(zipper->flush(kRequestTimeout).ok());
+        for (auto& f : zipped) {
+            const auto sent = f.get();
+            ASSERT_TRUE(sent.ok()) << sent.error().to_string();
+        }
+        zipper->close();
+        const auto member = join(*client, "billing", {"orders", "zipped"});
         ASSERT_TRUE(member.ok());
-        ASSERT_TRUE(session
-                        ->commit("billing", member->member_id, member->generation,
-                                 {{.topic = "orders", .partition = 0, .offset = 5},
-                                  {.topic = "orders", .partition = 1, .offset = 3},
-                                  {.topic = "zipped", .partition = 0, .offset = 20}})
+        ASSERT_TRUE(commit(*client, "billing", member->member_id, member->generation,
+                           {{.topic = "orders", .partition = 0, .offset = 5},
+                            {.topic = "orders", .partition = 1, .offset = 3},
+                            {.topic = "zipped", .partition = 0, .offset = 20}})
                         .ok());
-        before = observe(*session);
+        before = observe(*client);
     }
     ASSERT_EQ(rivetd->stop(SIGTERM), (ExitStatus{.exited = true, .code = 0}));
+    // The values repeat 64 'x's: a segment holding them in plain text was
+    // not compressed.
+    for (const auto& e :
+         std::filesystem::directory_iterator(data_ / "topics" / std::to_string(zipped_id) / "0")) {
+        if (e.path().extension() == ".log") {
+            std::ifstream in(e.path(), std::ios::binary);
+            std::ostringstream bytes;
+            bytes << in.rdbuf();
+            EXPECT_EQ(bytes.str().find(std::string(64, 'x')), std::string::npos)
+                << e.path() << " holds uncompressed records";
+        }
+    }
 
     const std::string backup = (tmp_ / "backup").string();
     const std::string restored = (tmp_ / "restored").string();
@@ -86,7 +117,9 @@ TEST_F(SystemTest, ABackupRestoredIntoANewDirectoryServesTheSameDataAndPositions
 
     auto served = start({.data_dir = restored, .create_data_dir = false});
     ASSERT_NE(served, nullptr);
-    const Observed after = observe(*WireSession::open(served->port()));
+    auto reader = connect(served->port());
+    ASSERT_TRUE(reader.ok()) << reader.error().to_string();
+    const Observed after = observe(*reader);
     EXPECT_EQ(after.configs, before.configs);
     EXPECT_EQ(after.records, before.records) << "same records at the same offsets";
     EXPECT_EQ(after.positions, before.positions);

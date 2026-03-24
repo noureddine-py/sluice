@@ -3,15 +3,16 @@
 #include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <csignal>
 #include <fcntl.h>
 #include <format>
 #include <fstream>
-#include <iterator>
 #include <map>
 #include <netinet/in.h>
 #include <poll.h>
 #include <regex>
+#include <sstream>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -31,9 +32,13 @@ using Clock = std::chrono::steady_clock;
 
 std::atomic<int> g_instance{0};
 
+// Through rdbuf(): GCC 13 at -O2 reports a false null dereference when a
+// string is built from istreambuf_iterators here.
 std::string slurp(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    std::ostringstream out;
+    out << in.rdbuf();
+    return out.str();
 }
 
 int remaining_ms(Clock::time_point deadline) {
@@ -116,13 +121,20 @@ int open_pidfd(int pid) {
     return static_cast<int>(::syscall(SYS_pidfd_open, pid, 0));
 }
 
-std::optional<std::uint16_t> listening_port(const std::string& log, std::string_view event) {
-    const std::regex line(std::format(R"(event={}\b[^\n]*\bport=(\d+))", event));
-    std::smatch m;
-    if (!std::regex_search(log, m, line)) {
-        return std::nullopt;
+// The value of `key=` in rivetd's ready file, if present and a port number.
+std::optional<std::uint16_t> ready_value(const std::string& text, std::string_view key) {
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.size() > key.size() && line.starts_with(key) && line[key.size()] == '=') {
+            std::uint16_t value = 0;
+            const char* begin = line.data() + key.size() + 1;
+            const char* end = line.data() + line.size();
+            if (std::from_chars(begin, end, value).ptr == end && value != 0) {
+                return value;
+            }
+        }
     }
-    return static_cast<std::uint16_t>(std::stoul(m[1].str()));
+    return std::nullopt;
 }
 
 }  // namespace
@@ -197,6 +209,7 @@ HttpResponse http_get(std::uint16_t port, const std::string& path,
 RivetdProcess::RivetdProcess(const fs::path& workdir, const RivetdOptions& options) {
     const int n = g_instance.fetch_add(1);
     config_ = workdir / std::format("rivetd-{}.conf", n);
+    ready_ = workdir / std::format("rivetd-{}.ready", n);
     stderr_ = workdir / std::format("rivetd-{}.stderr", n);
 
     std::map<std::string, std::map<std::string, std::string>> settings{
@@ -231,7 +244,7 @@ RivetdProcess::RivetdProcess(const fs::path& workdir, const RivetdOptions& optio
     }
     std::ofstream(config_) << text;
 
-    pid_ = spawn(RIVETD_PATH, {"--config", config_.string()},
+    pid_ = spawn(RIVETD_PATH, {"--config", config_.string(), "--ready-file", ready_.string()},
                  workdir / std::format("rivetd-{}.stdout", n), stderr_);
     if (pid_ < 0) {
         ADD_FAILURE() << "fork failed";
@@ -261,10 +274,15 @@ std::optional<ExitStatus> RivetdProcess::reap(std::chrono::milliseconds deadline
 bool RivetdProcess::wait_listening(std::chrono::milliseconds deadline) {
     const auto until = Clock::now() + deadline;
     while (Clock::now() < until) {
-        const std::string log = stderr_text();
-        const auto server = listening_port(log, "server_listening");
-        const auto metrics = listening_port(log, "metrics_listening");
-        if (server && metrics) {
+        // Written atomically: if it exists, it is complete.
+        if (fs::exists(ready_)) {
+            const std::string text = slurp(ready_);
+            const auto server = ready_value(text, "port");
+            const auto metrics = ready_value(text, "metrics_port");
+            if (!server || !metrics) {
+                ADD_FAILURE() << "unexpected ready file " << ready_ << ":\n" << text;
+                return false;
+            }
             port_ = *server;
             metrics_port_ = *metrics;
             return true;

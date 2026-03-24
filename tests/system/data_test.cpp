@@ -39,7 +39,11 @@ TEST_F(SystemTest, ConcurrentProducersAreReadBackInOrderPerPartition) {
     constexpr int kProducers = 2;
     constexpr int kBatches = 40;
     constexpr int kRecords = 3;
-    ASSERT_TRUE(WireSession::open(rivetd->port())->create_topic("events", kPartitions).ok());
+    {
+        auto admin = connect(rivetd->port());
+        ASSERT_TRUE(admin.ok()) << admin.error().to_string();
+        ASSERT_TRUE(admin->create_topic("events", kPartitions).ok());
+    }
 
     struct Ack {
         int producer;
@@ -53,18 +57,19 @@ TEST_F(SystemTest, ConcurrentProducersAreReadBackInOrderPerPartition) {
     producers.reserve(kProducers);
     for (int p = 0; p < kProducers; ++p) {
         producers.emplace_back([&, p] {
-            auto session = WireSession::open(rivetd->port());
+            auto client = connect(rivetd->port());
             go.arrive_and_wait();
-            for (int b = 0; session && b < kBatches; ++b) {
+            ASSERT_TRUE(client.ok()) << client.error().to_string();
+            for (int b = 0; b < kBatches; ++b) {
                 const auto partition = static_cast<std::uint32_t>(b) % kPartitions;
                 std::vector<std::string> values;
                 values.reserve(kRecords);
                 for (int r = 0; r < kRecords; ++r) {
                     values.push_back(payload(p, b, r));
                 }
-                const auto ack = session->publish("events", partition, values);
+                const auto ack = publish(*client, "events", partition, values);
                 ASSERT_TRUE(ack.ok()) << ack.error().to_string();
-                EXPECT_EQ(ack->ack_level, protocol::AckLevel::durable);
+                EXPECT_EQ(ack->ack_level, AckLevel::durable);
                 const std::scoped_lock lock(mu);
                 acks[partition].push_back({p, b, ack->base_offset});
             }
@@ -74,12 +79,12 @@ TEST_F(SystemTest, ConcurrentProducersAreReadBackInOrderPerPartition) {
         t.join();
     }
 
-    auto consumer = WireSession::open(rivetd->port());
-    ASSERT_NE(consumer, nullptr);
+    auto consumer = connect(rivetd->port());
+    ASSERT_TRUE(consumer.ok()) << consumer.error().to_string();
     std::size_t total = 0;
     for (std::uint32_t partition = 0; partition < kPartitions; ++partition) {
         SCOPED_TRACE("partition " + std::to_string(partition));
-        const auto records = consumer->read_all("events", partition);
+        const auto records = read_all(*consumer, "events", partition);
         ASSERT_TRUE(records.ok()) << records.error().to_string();
         total += records->size();
         for (std::size_t i = 0; i < records->size(); ++i) {
@@ -113,36 +118,36 @@ TEST_F(SystemTest, CommittedPositionsSurviveRestartsAndConsumersResumeWithoutSki
     auto rivetd = start();
     ASSERT_NE(rivetd, nullptr);
     {
-        auto session = WireSession::open(rivetd->port());
-        ASSERT_TRUE(session->create_topic("jobs", 1).ok());
+        auto client = connect(rivetd->port());
+        ASSERT_TRUE(client.ok()) << client.error().to_string();
+        ASSERT_TRUE(client->create_topic("jobs", 1).ok());
         for (int b = 0; b < 4; ++b) {
             std::vector<std::string> values;
             values.reserve(5);
             for (int r = 0; r < 5; ++r) {
                 values.push_back(payload(0, b, r));
             }
-            ASSERT_TRUE(session->publish("jobs", 0, values).ok());
+            ASSERT_TRUE(publish(*client, "jobs", 0, values).ok());
         }
     }
     const auto consume_and_commit = [&](std::uint64_t expected_start, std::uint64_t upto) {
-        auto session = WireSession::open(rivetd->port());
-        ASSERT_NE(session, nullptr);
-        const auto joined = session->join("workers", {"jobs"});
+        auto client = connect(rivetd->port());
+        ASSERT_TRUE(client.ok()) << client.error().to_string();
+        const auto joined = join(*client, "workers", {"jobs"});
         ASSERT_TRUE(joined.ok()) << joined.error().to_string();
-        const auto position = session->committed("workers", "jobs", 0);
+        const auto position = committed(*client, "workers", "jobs", 0);
         ASSERT_TRUE(position.ok());
         const std::uint64_t from = position->value_or(0);
         EXPECT_EQ(from, expected_start) << "resumes at the committed position";
-        const auto records = session->read_all("jobs", 0, from);
+        const auto records = read_all(*client, "jobs", 0, from);
         ASSERT_TRUE(records.ok());
         ASSERT_FALSE(records->empty());
         EXPECT_EQ(records->front().offset, from) << "nothing before the position is redelivered";
         EXPECT_EQ(records->front().value,
                   payload(0, static_cast<int>(from / 5), static_cast<int>(from % 5)));
         EXPECT_EQ(records->size(), 20U - from) << "nothing after it is skipped";
-        ASSERT_TRUE(session
-                        ->commit("workers", joined->member_id, joined->generation,
-                                 {{.topic = "jobs", .partition = 0, .offset = upto}})
+        ASSERT_TRUE(commit(*client, "workers", joined->member_id, joined->generation,
+                           {{.topic = "jobs", .partition = 0, .offset = upto}})
                         .ok());
     };
 
@@ -163,42 +168,42 @@ TEST_F(SystemTest, CommittedPositionsSurviveRestartsAndConsumersResumeWithoutSki
 TEST_F(SystemTest, ACommitWithAStaleGenerationIsRejected) {
     auto rivetd = start();
     ASSERT_NE(rivetd, nullptr);
-    auto a = WireSession::open(rivetd->port());
-    auto b = WireSession::open(rivetd->port());
-    ASSERT_TRUE(a && b);
+    auto a = connect(rivetd->port());
+    auto b = connect(rivetd->port());
+    ASSERT_TRUE(a.ok() && b.ok());
     ASSERT_TRUE(a->create_topic("work", 2).ok());
-    ASSERT_TRUE(a->publish("work", 0, {payload(0, 0, 0)}).ok());
-    ASSERT_TRUE(a->publish("work", 1, {payload(0, 1, 0)}).ok());
+    ASSERT_TRUE(publish(*a, "work", 0, {payload(0, 0, 0)}).ok());
+    ASSERT_TRUE(publish(*a, "work", 1, {payload(0, 1, 0)}).ok());
 
-    const auto first = a->join("crew", {"work"});
+    const auto first = join(*a, "crew", {"work"});
     ASSERT_TRUE(first.ok());
-    const auto second = b->join("crew", {"work"});
+    const auto second = join(*b, "crew", {"work"});
     ASSERT_TRUE(second.ok());
     ASSERT_GT(second->generation, first->generation) << "a join starts a new generation";
 
-    const Status stale = a->commit("crew", first->member_id, first->generation,
-                                   {{.topic = "work", .partition = 0, .offset = 1}});
+    const Status stale = commit(*a, "crew", first->member_id, first->generation,
+                                {{.topic = "work", .partition = 0, .offset = 1}});
     EXPECT_EQ(stale.code(), ErrorCode::rebalance_required) << stale.error().to_string();
-    EXPECT_FALSE(a->committed("crew", "work", 0).value().has_value())
+    EXPECT_FALSE(committed(*a, "crew", "work", 0).value().has_value())
         << "the rejected commit persisted nothing";
 
     // B owns at least one partition in the current generation and may commit it.
     ASSERT_FALSE(second->assignment.empty());
-    const std::uint32_t owned = second->assignment.front().partitions.front();
-    EXPECT_TRUE(b->commit("crew", second->member_id, second->generation,
-                          {{.topic = "work", .partition = owned, .offset = 1}})
+    const std::uint32_t owned = second->assignment.front().partition;
+    EXPECT_TRUE(commit(*b, "crew", second->member_id, second->generation,
+                       {{.topic = "work", .partition = owned, .offset = 1}})
                     .ok());
 
     // Generations do not survive a restart: the old member and generation are refused.
     ASSERT_EQ(rivetd->stop(SIGTERM), (ExitStatus{.exited = true, .code = 0}));
     rivetd = start({.create_data_dir = false});
     ASSERT_NE(rivetd, nullptr);
-    auto c = WireSession::open(rivetd->port());
-    ASSERT_NE(c, nullptr);
-    const Status after = c->commit("crew", second->member_id, second->generation,
-                                   {{.topic = "work", .partition = owned, .offset = 1}});
+    auto c = connect(rivetd->port());
+    ASSERT_TRUE(c.ok()) << c.error().to_string();
+    const Status after = commit(*c, "crew", second->member_id, second->generation,
+                                {{.topic = "work", .partition = owned, .offset = 1}});
     EXPECT_THAT(after.code(), AnyOf(ErrorCode::unknown_member, ErrorCode::fenced));
-    EXPECT_EQ(c->committed("crew", "work", owned).value(), std::optional<std::uint64_t>(1))
+    EXPECT_EQ(committed(*c, "crew", "work", owned).value(), std::optional<std::uint64_t>(1))
         << "the commit made before the restart survives";
 }
 

@@ -11,7 +11,7 @@
 
 #include "support/temp_dir.hpp"
 #include "system/support/rivetd_process.hpp"
-#include "system/support/wire.hpp"
+#include "system/support/sdk.hpp"
 
 namespace rivet::test {
 

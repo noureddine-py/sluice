@@ -27,18 +27,18 @@ TEST_F(SystemTest, StartsFromAValidatedConfigAndServesAMultiPartitionTopic) {
     EXPECT_THAT(checked.out, HasSubstr(": ok"));
     EXPECT_EQ(http_get(rivetd->metrics_port(), "/livez").status, 200);
 
-    auto session = WireSession::open(rivetd->port());
-    ASSERT_NE(session, nullptr);
-    const auto created = session->create_topic("orders", 3);
+    auto client = connect(rivetd->port());
+    ASSERT_TRUE(client.ok()) << client.error().to_string();
+    const auto created = client->create_topic("orders", 3);
     ASSERT_TRUE(created.ok()) << created.error().to_string() << "\n" << rivetd->describe();
     EXPECT_EQ(created->partitions.size(), 3U);
-    const auto described = session->describe("orders");
+    const auto described = client->describe_topic("orders");
     ASSERT_TRUE(described.ok());
-    for (const auto& p : described->partitions) {
-        EXPECT_EQ(p.state, protocol::PartitionState::healthy);
+    for (const PartitionInfo& p : described->partitions) {
+        EXPECT_EQ(p.state, PartitionState::healthy);
         EXPECT_EQ(p.high_watermark, 0U);
     }
-    EXPECT_EQ(session->create_topic("orders", 3).code(), ErrorCode::already_exists);
+    EXPECT_EQ(client->create_topic("orders", 3).code(), ErrorCode::already_exists);
 }
 
 TEST_F(SystemTest, AnInvalidConfigurationIsRejectedBeforeStarting) {
@@ -70,22 +70,26 @@ TEST_F(SystemTest, SigtermWithLongPollsInFlightExitsCleanly) {
     auto rivetd = start();
     ASSERT_NE(rivetd, nullptr);
     {
-        auto admin = WireSession::open(rivetd->port());
-        ASSERT_NE(admin, nullptr);
+        auto admin = connect(rivetd->port());
+        ASSERT_TRUE(admin.ok()) << admin.error().to_string();
         ASSERT_TRUE(admin->create_topic("quiet", 1).ok());
     }
+    // The SDK re-sends a fetch whose connection was lost until its deadline
+    // (20 s of waiting plus the request timeout), so a poll finishing well
+    // before that was answered, not dropped.
     constexpr int kPolls = 3;
     std::vector<std::chrono::steady_clock::duration> waited(kPolls);
     std::vector<std::thread> pollers;
     pollers.reserve(kPolls);
     for (int i = 0; i < kPolls; ++i) {
         pollers.emplace_back([&, i] {
-            auto session = WireSession::open(rivetd->port());
-            if (!session) {
+            auto client = connect(rivetd->port());
+            if (!client.ok()) {
+                ADD_FAILURE() << client.error().to_string();
                 return;
             }
             const auto started = std::chrono::steady_clock::now();
-            (void)session->fetch("quiet", 0, 0, /*max_wait_ms=*/20'000);
+            (void)client->fetch("quiet", 0, 0, FetchOptions{.max_wait = 20s});
             waited[static_cast<std::size_t>(i)] = std::chrono::steady_clock::now() - started;
         });
     }

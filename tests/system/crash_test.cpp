@@ -62,10 +62,15 @@ TEST_F(SystemTest, AcknowledgedPublishesSurviveSigkillAtSeededPoints) {
         auto rivetd = start({.data_dir = data});
         ASSERT_NE(rivetd, nullptr);
         // Small segments, so some kills land in the middle of a roll.
-        const auto created =
-            WireSession::open(rivetd->port())
-                ->create_topic("durable", kPartitions, {.segment_bytes = std::uint64_t{4096}});
-        ASSERT_TRUE(created.ok());
+        std::vector<Client> clients;
+        for (int p = 0; p <= kProducers; ++p) {
+            auto client = connect(rivetd->port());
+            ASSERT_TRUE(client.ok()) << client.error().to_string();
+            clients.push_back(std::move(client).value());
+        }
+        ASSERT_TRUE(clients[kProducers]
+                        .create_topic("durable", kPartitions, TopicSettings{.segment_bytes = 4096})
+                        .ok());
 
         struct Ack {
             std::uint32_t partition;
@@ -80,15 +85,15 @@ TEST_F(SystemTest, AcknowledgedPublishesSurviveSigkillAtSeededPoints) {
         producers.reserve(kProducers);
         for (int p = 0; p < kProducers; ++p) {
             producers.emplace_back([&, p] {
-                auto session = WireSession::open(rivetd->port());
-                for (int b = 0; session && !killed.load(); ++b) {
+                Client& client = clients[static_cast<std::size_t>(p)];
+                for (int b = 0; !killed.load(); ++b) {
                     const auto partition = static_cast<std::uint32_t>(b + p) % kPartitions;
                     std::vector<std::string> values{value(seed, p, b, 0), value(seed, p, b, 1)};
                     {
                         const std::scoped_lock lock(mu);
                         sent.insert(values.begin(), values.end());
                     }
-                    const auto ack = session->publish("durable", partition, values);
+                    const auto ack = publish(client, "durable", partition, values);
                     if (!ack.ok()) {
                         return;  // the server is gone
                     }
@@ -103,6 +108,10 @@ TEST_F(SystemTest, AcknowledgedPublishesSurviveSigkillAtSeededPoints) {
         });
         const auto status = rivetd->stop(SIGKILL);
         killed.store(true);
+        // Fails at once any publish still waiting to reconnect.
+        for (Client& client : clients) {
+            client.close();
+        }
         for (std::thread& t : producers) {
             t.join();
         }
@@ -111,10 +120,11 @@ TEST_F(SystemTest, AcknowledgedPublishesSurviveSigkillAtSeededPoints) {
 
         rivetd = start({.data_dir = data, .create_data_dir = false});
         ASSERT_NE(rivetd, nullptr);
-        auto reader = WireSession::open(rivetd->port());
+        auto reader = connect(rivetd->port());
+        ASSERT_TRUE(reader.ok()) << reader.error().to_string();
         std::map<std::uint32_t, std::vector<ConsumedRecord>> logs;
         for (std::uint32_t partition = 0; partition < kPartitions; ++partition) {
-            auto records = reader->read_all("durable", partition);
+            auto records = read_all(*reader, "durable", partition);
             ASSERT_TRUE(records.ok()) << records.error().to_string();
             for (std::size_t i = 0; i < records->size(); ++i) {
                 ASSERT_EQ((*records)[i].offset, i);
@@ -142,13 +152,14 @@ TEST_F(SystemTest, AcknowledgedPublishesSurviveSigkillAtSeededPoints) {
 TEST_F(SystemTest, ATornTailIsTruncatedAtRestart) {
     auto rivetd = start();
     ASSERT_NE(rivetd, nullptr);
-    auto session = WireSession::open(rivetd->port());
-    const auto created = session->create_topic("tail", 1);
+    auto client = connect(rivetd->port());
+    ASSERT_TRUE(client.ok()) << client.error().to_string();
+    const auto created = client->create_topic("tail", 1);
     ASSERT_TRUE(created.ok());
     for (int b = 0; b < 10; ++b) {
-        ASSERT_TRUE(session->publish("tail", 0, {value(9, 0, b, 0)}).ok());
+        ASSERT_TRUE(publish(*client, "tail", 0, {value(9, 0, b, 0)}).ok());
     }
-    session.reset();
+    client->close();
     ASSERT_EQ(rivetd->stop(SIGTERM), (ExitStatus{.exited = true, .code = 0}));
 
     const fs::path segment = active_segment(data_, created->topic_id, 0);
@@ -164,7 +175,9 @@ TEST_F(SystemTest, ATornTailIsTruncatedAtRestart) {
     ASSERT_NE(rivetd, nullptr);
     EXPECT_EQ(fs::file_size(segment), intact_size) << "startup cut the tail";
     EXPECT_THAT(rivetd->stderr_text(), HasSubstr("event=partition_recovery_note"));
-    const auto records = WireSession::open(rivetd->port())->read_all("tail", 0);
+    auto reader = connect(rivetd->port());
+    ASSERT_TRUE(reader.ok()) << reader.error().to_string();
+    const auto records = read_all(*reader, "tail", 0);
     ASSERT_TRUE(records.ok());
     ASSERT_EQ(records->size(), 10U);
     EXPECT_EQ(records->back().value, value(9, 0, 9, 0));
@@ -174,14 +187,15 @@ TEST_F(SystemTest, ATornTailIsTruncatedAtRestart) {
 TEST_F(SystemTest, MidLogCorruptionMakesOnlyThatPartitionUnavailable) {
     auto rivetd = start();
     ASSERT_NE(rivetd, nullptr);
-    auto session = WireSession::open(rivetd->port());
-    const auto created = session->create_topic("split", 2);
+    auto client = connect(rivetd->port());
+    ASSERT_TRUE(client.ok()) << client.error().to_string();
+    const auto created = client->create_topic("split", 2);
     ASSERT_TRUE(created.ok());
     for (int b = 0; b < 5; ++b) {
-        ASSERT_TRUE(session->publish("split", 0, {value(10, 0, b, 0)}).ok());
-        ASSERT_TRUE(session->publish("split", 1, {value(10, 1, b, 0)}).ok());
+        ASSERT_TRUE(publish(*client, "split", 0, {value(10, 0, b, 0)}).ok());
+        ASSERT_TRUE(publish(*client, "split", 1, {value(10, 1, b, 0)}).ok());
     }
-    session.reset();
+    client->close();
     ASSERT_EQ(rivetd->stop(SIGTERM), (ExitStatus{.exited = true, .code = 0}));
 
     // Inside the first batch's records; four valid batches follow.
@@ -195,14 +209,14 @@ TEST_F(SystemTest, MidLogCorruptionMakesOnlyThatPartitionUnavailable) {
     EXPECT_THAT(http_get(damaged.metrics_port(), "/metrics").body,
                 HasSubstr("rivet_topic_failed_partitions{topic=\"split\"} 1"));
 
-    auto client = WireSession::open(damaged.port());
-    ASSERT_NE(client, nullptr);
-    EXPECT_EQ(client->fetch("split", 0, 0).code(), ErrorCode::partition_unavailable);
-    EXPECT_EQ(client->publish("split", 0, {"x"}).code(), ErrorCode::partition_unavailable);
-    const auto healthy = client->read_all("split", 1);
+    auto served = connect(damaged.port());
+    ASSERT_TRUE(served.ok()) << served.error().to_string();
+    EXPECT_EQ(served->fetch("split", 0, 0).code(), ErrorCode::partition_unavailable);
+    EXPECT_EQ(publish(*served, "split", 0, {"x"}).code(), ErrorCode::partition_unavailable);
+    const auto healthy = read_all(*served, "split", 1);
     ASSERT_TRUE(healthy.ok()) << healthy.error().to_string();
     EXPECT_EQ(healthy->size(), 5U) << "the other partition serves";
-    EXPECT_TRUE(client->publish("split", 1, {"still writable"}).ok());
+    EXPECT_TRUE(publish(*served, "split", 1, {"still writable"}).ok());
 
     const CommandOutput verify =
         run_command(RIVET_ADMIN_PATH, {"verify", "--no-lock", data_.string()});

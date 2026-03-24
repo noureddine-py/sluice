@@ -1,7 +1,6 @@
 # Process-level acceptance tests: the built rivetd and rivet-admin binaries
-# as child processes on temporary data directories and free ports
-# (docs/engineering/acceptance.md). The wire client is Midat's test client
-# until the SDK replaces it.
+# as child processes on temporary data directories and free ports, driven
+# through the client SDK (docs/engineering/acceptance.md).
 rivet_add_gtest(rivet_system_test
   LABEL system
   TIMEOUT 120
@@ -11,9 +10,8 @@ rivet_add_gtest(rivet_system_test
     data_test.cpp
     lifecycle_test.cpp
     support/rivetd_process.cpp
-    support/wire.cpp
-    ../integration/support/test_client.cpp
-  LIBS rivet_protocol rivet_record rivet_security rivet_test_support rivet_dep_asio)
+    support/sdk.cpp
+  LIBS rivet_client rivet_test_support)
 target_compile_definitions(rivet_system_test PRIVATE
   RIVETD_PATH="$<TARGET_FILE:rivetd>"
   RIVET_ADMIN_PATH="$<TARGET_FILE:rivet-admin>")
