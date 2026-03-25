@@ -9,6 +9,7 @@ rivet_add_gtest(rivet_system_test
     crash_test.cpp
     data_test.cpp
     lifecycle_test.cpp
+    security_test.cpp
     support/rivetd_process.cpp
     support/sdk.cpp
   LIBS rivet_client rivet_test_support)
