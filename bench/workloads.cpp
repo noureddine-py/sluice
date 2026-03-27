@@ -1067,11 +1067,9 @@ Status run_recovery(const Timing& timing, const RecoveryParams& params, const Re
                     }
                 }
             }
-            RIVET_ASSIGN_OR_RETURN(const int exit_code,
-                                   server->stop(SIGTERM, std::chrono::seconds(60)));
-            if (exit_code != 0) {
-                return make_error(ErrorCode::internal, "rivetd exited with {} after preparing {}",
-                                  exit_code, data.string());
+            if (const Status stopped = server->stop_cleanly(std::chrono::seconds(60));
+                !stopped.ok()) {
+                return with_context(stopped.error(), "preparing " + data.string());
             }
         }
         for (const auto& e : fs::recursive_directory_iterator(data / "topics")) {
@@ -1108,7 +1106,7 @@ Status run_recovery(const Timing& timing, const RecoveryParams& params, const Re
                 const double ms = duration<double, std::milli>(server->startup_time()).count();
                 times.push_back(ms);
                 w.real(ms);
-                (void)server->stop(SIGTERM, std::chrono::seconds(60));
+                RIVET_TRY(server->stop_cleanly(std::chrono::seconds(60)));
             }
             w.end_array();
             write_stats(w, "summary_ms", times);

@@ -46,6 +46,9 @@ class SpawnedServer {
 
     // Sends `signal` and waits for the exit; the exit status, or an error.
     [[nodiscard]] Result<int> stop(int signal, std::chrono::milliseconds deadline);
+    // SIGTERM, then an error with the end of rivetd's log unless it exited
+    // with 0: a sanitizer report or a failed shutdown fails the run.
+    [[nodiscard]] Status stop_cleanly(std::chrono::milliseconds deadline);
 
   private:
     pid_t pid_ = -1;

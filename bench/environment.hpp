@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "operations/json_writer.hpp"
 
@@ -23,6 +24,13 @@ void write_environment(operations::JsonWriter& w, const std::filesystem::path& d
 // The 1, 5 and 15 minute load averages from /proc/loadavg, e.g. "0.52 0.61
 // 0.70": other work on the machine shows up here.
 [[nodiscard]] std::string load_average();
+
+// Writes `key`: {"cpu": ..., "memory": ..., "io": ...}, each the "some" line
+// of /proc/pressure/<resource> ("avg10=0.00 avg60=1.25 avg300=0.80
+// total=..."): the share of recent time in which some task waited for that
+// resource. Contention that load averages blur (memory reclaim, I/O
+// queues) shows up here. Empty strings where the kernel has no PSI.
+void write_pressure(operations::JsonWriter& w, std::string_view key);
 
 // One reading of a process's resource use from /proc/<pid>.
 struct ProcessSample {

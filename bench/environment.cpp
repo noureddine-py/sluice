@@ -121,6 +121,18 @@ std::string load_average() {
     return line.substr(0, end);
 }
 
+void write_pressure(operations::JsonWriter& w, std::string_view key) {
+    w.key(key).begin_object();
+    for (const char* resource : {"cpu", "memory", "io"}) {
+        std::string line = read_first_line(fs::path("/proc/pressure") / resource);
+        if (line.starts_with("some ")) {
+            line.erase(0, 5);
+        }
+        w.key(resource).string(line);
+    }
+    w.end_object();
+}
+
 void write_environment(operations::JsonWriter& w, const fs::path& data_dir) {
     w.key("build").begin_object();
     w.key("commit").string(kBuildCommit);
@@ -142,6 +154,7 @@ void write_environment(operations::JsonWriter& w, const fs::path& data_dir) {
     w.key("kernel").string(std::format("{} {} {}", uts.sysname, uts.release, uts.machine));
     w.key("os").string(field("/etc/os-release", "PRETTY_NAME"));
     w.key("load_average_at_start").string(load_average());
+    write_pressure(w, "pressure_at_start");
     w.end_object();
 
     if (data_dir.empty()) {

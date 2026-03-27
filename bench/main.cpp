@@ -378,7 +378,14 @@ int main(int argc, char** argv) {
     } else {
         status = b::run_recovery(timing, recovery, report);
     }
-    spawned.reset();  // stop rivetd before removing its directory
+    // Stop rivetd before removing its directory; an unclean exit fails the run.
+    if (spawned) {
+        if (const rivet::Status stopped = spawned->stop_cleanly(std::chrono::seconds(60));
+            !stopped.ok() && status.ok()) {
+            status = stopped;
+        }
+        spawned.reset();
+    }
     if (own_dir && !keep) {
         fs::remove_all(data_dir, ec);  // rivetd's config, log and ready file live inside it
     }
@@ -390,6 +397,7 @@ int main(int argc, char** argv) {
     w.end_array();
     w.key("finished_utc").string(b::utc_now());
     w.key("load_average_at_end").string(b::load_average());
+    b::write_pressure(w, "pressure_at_end");
     w.end_object();
     json.push_back('\n');
     (void)std::fputs(summary.c_str(), stdout);

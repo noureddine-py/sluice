@@ -156,6 +156,20 @@ Result<int> SpawnedServer::stop(int signal, std::chrono::milliseconds deadline) 
     return *code;
 }
 
+Status SpawnedServer::stop_cleanly(std::chrono::milliseconds deadline) {
+    RIVET_ASSIGN_OR_RETURN(const int code, stop(SIGTERM, deadline));
+    if (code == 0) {
+        return {};
+    }
+    constexpr std::size_t kTail = 8192;
+    std::string log = read_file(log_);
+    if (log.size() > kTail) {
+        log = "...\n" + log.substr(log.size() - kTail);
+    }
+    return make_error(ErrorCode::internal, "rivetd exited with {} after SIGTERM; {} ends:\n{}",
+                      code, log_.string(), log);
+}
+
 SpawnedServer::~SpawnedServer() {
     if (pid_ > 0) {
         (void)stop(SIGTERM, std::chrono::seconds(30));
