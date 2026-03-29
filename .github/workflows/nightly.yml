@@ -1,8 +1,11 @@
 # Longer campaigns that are too slow for every change: libFuzzer for ten
 # minutes per target, the seeded crash campaigns (label `stress`) in a
-# release build, and the recovery and stress campaigns under ASan+UBSan.
-# The stress seed is the date, so each night explores new workloads; the
-# step log and the test properties name it for reproduction.
+# release build, the recovery and stress campaigns under ASan+UBSan, and a
+# soak of the real rivetd under ASan+UBSan: a long SIGKILL campaign and
+# minutes of benchmark load, each failing on any sanitizer report from the
+# server. The seeds come from the date, so each night explores new
+# workloads; the step log and the test properties name them for
+# reproduction.
 name: nightly
 
 on:
@@ -17,6 +20,14 @@ on:
       stress_seeds:
         description: Number of stress seeds per durability
         default: "8"
+        type: string
+      sigkill_seeds:
+        description: Number of SIGKILL points in the soak
+        default: "40"
+        type: string
+      soak_seconds:
+        description: Seconds of each benchmark soak run
+        default: "120"
         type: string
 
 permissions:
@@ -36,6 +47,8 @@ env:
   NINJA_VERSION: "1.13.2"
   FUZZ_SECONDS: ${{ inputs.fuzz_seconds || '600' }}
   RIVET_STRESS_SEEDS: ${{ inputs.stress_seeds || '8' }}
+  RIVET_SIGKILL_SEEDS: ${{ inputs.sigkill_seeds || '40' }}
+  SOAK_SECONDS: ${{ inputs.soak_seconds || '120' }}
   UBSAN_OPTIONS: print_stacktrace=1
 
 jobs:
@@ -135,3 +148,52 @@ jobs:
         run: cmake --build --preset asan
       - name: Recovery and stress campaigns
         run: ctest --test-dir build/asan -L 'recovery|stress' --output-on-failure
+
+  soak-asan:
+    name: soak (ASan+UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CXX: g++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install CMake and Ninja
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "cmake==${CMAKE_VERSION}" "ninja==${NINJA_VERSION}"
+      - name: Choose the SIGKILL seed
+        run: |
+          echo "RIVET_SIGKILL_SEED=$(date -u +%Y%m%d)000" >> "$GITHUB_ENV"
+          echo "SIGKILL seeds: $(date -u +%Y%m%d)000 .. +${RIVET_SIGKILL_SEEDS}"
+      - name: Configure
+        run: cmake --preset asan
+      - name: Build
+        run: cmake --build --preset asan --target rivet_system_test rivet-bench rivet_bench_histogram_test
+      - name: SIGKILL campaign
+        # The system test's crash scenario over many more kill points than CI
+        # runs; run directly, because ctest's per-test timeout is sized for 3.
+        run: >-
+          build/asan/tests/system/rivet_system_test
+          --gtest_filter=SystemTest.AcknowledgedPublishesSurviveSigkillAtSeededPoints
+      - name: Benchmark smoke
+        run: ctest --test-dir build/asan -L bench --output-on-failure
+      - name: Benchmark soak
+        # Sustained load on a rivetd that rivet-bench starts and stops; a run
+        # fails if rivetd does not exit cleanly, so a leak or UB report fails
+        # the step. The numbers from a sanitizer build mean nothing.
+        run: |
+          bench=build/asan/bench/rivet-bench
+          timing=(--warmup 5 --duration "$SOAK_SECONDS")
+          "$bench" publish "${timing[@]}" --repetitions 1 --payload-bytes 1000 \
+            --batch-records 10 --producers 4 --in-flight 4
+          "$bench" publish "${timing[@]}" --repetitions 1 --payload-bytes 1000 \
+            --batch-records 10 --model open --rate 200
+          "$bench" e2e "${timing[@]}" --repetitions 1 --rate 1000
+          "$bench" slow-consumer "${timing[@]}"
+          "$bench" retention "${timing[@]}" --repetitions 1
+          "$bench" recovery --repetitions 1 --log-mib 0,64 --segment-mib 16

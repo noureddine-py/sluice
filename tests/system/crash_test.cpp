@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <csignal>
+#include <cstdlib>
 #include <format>
 #include <fstream>
 #include <map>
@@ -47,13 +49,37 @@ std::string value(std::uint64_t seed, int producer, int batch, int record) {
     return s;
 }
 
+// A non-negative integer from the environment, or `fallback` when unset.
+std::uint64_t env_or(const char* name, std::uint64_t fallback) {
+    const char* raw = std::getenv(name);  // NOLINT(concurrency-mt-unsafe): no other thread yet
+    if (raw == nullptr || *raw == '\0') {
+        return fallback;
+    }
+    const std::string_view text(raw);
+    std::uint64_t value = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc() || end != text.data() + text.size()) {
+        ADD_FAILURE() << name << " is not a non-negative integer: " << text;
+        return fallback;
+    }
+    return value;
+}
+
 // Scenario 8: SIGKILL while producers are publishing, at seeded points. Every
 // publish acknowledged before the kill is present after the restart, with
 // the same bytes at the same offsets; nothing that was never sent appears.
+// Seeds 1 to 3 by default; RIVET_SIGKILL_SEED (the first) and
+// RIVET_SIGKILL_SEEDS (how many) widen the campaign, as the nightly soak
+// does. A failure names its seed: rerun with RIVET_SIGKILL_SEED=<seed>
+// RIVET_SIGKILL_SEEDS=1.
 TEST_F(SystemTest, AcknowledgedPublishesSurviveSigkillAtSeededPoints) {
     constexpr std::uint32_t kPartitions = 2;
     constexpr int kProducers = 2;
-    for (const std::uint64_t seed : {1U, 2U, 3U}) {
+    const std::uint64_t first = env_or("RIVET_SIGKILL_SEED", 1);
+    const std::uint64_t count = env_or("RIVET_SIGKILL_SEEDS", 3);
+    RecordProperty("first_seed", std::to_string(first));
+    RecordProperty("seeds", std::to_string(count));
+    for (std::uint64_t seed = first; seed < first + count; ++seed) {
         // Kill after 20..319 acknowledgements; mt19937_64's sequence is fixed
         // by the standard, so a seed names the same kill point everywhere.
         const std::size_t kill_after = 20 + std::mt19937_64(seed)() % 300;

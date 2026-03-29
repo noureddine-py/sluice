@@ -61,7 +61,10 @@ Test labels: `unit`; `integration` (an in-process server on a local port);
 `recovery` (fault and crash campaigns, [recovery-testing.md](recovery-testing.md));
 `operations` (rivet-admin, [../operations/rivet-admin.md](../operations/rivet-admin.md));
 `system` (the built `rivetd` and `rivet-admin` as child processes,
-[../engineering/acceptance.md](../engineering/acceptance.md)); every preset
+[../engineering/acceptance.md](../engineering/acceptance.md)); `bench` (a
+half-second run of every `rivet-bench` workload, which checks that the tool
+works, not its numbers, plus the histogram tests;
+[../benchmarks/methodology.md](../benchmarks/methodology.md)); every preset
 above runs all of these;
 `stress` (longer seeded campaigns, run nightly); `fuzz` (seed-corpus
 replay, present only when `RIVET_BUILD_FUZZERS=ON`).
@@ -157,13 +160,15 @@ request. Each job is a command from this page:
 | `fuzz smoke` | `cmake --preset fuzz && cmake --build --preset fuzz && ctest --test-dir build/fuzz -L fuzz && tools/fuzz.sh -t 60` |
 
 `.github/workflows/nightly.yml` runs daily and on demand (`workflow_dispatch`,
-with the fuzzing time and stress seed count as inputs):
+with the fuzzing time, the stress and SIGKILL seed counts and the soak
+duration as inputs):
 
 | Job | Local equivalent |
 | --- | --- |
 | `fuzz` | as `fuzz smoke`, with `tools/fuzz.sh -t 600` |
 | `stress (release)` | `cmake --preset release && cmake --build --preset release && RIVET_STRESS_SEED=<yyyymmdd> RIVET_STRESS_SEEDS=8 ctest --preset stress` |
 | `recovery and stress (ASan+UBSan)` | the `asan` build, then `ctest --test-dir build/asan -L 'recovery\|stress'` with the same seed variables |
+| `soak (ASan+UBSan)` | the `asan` build, then `RIVET_SIGKILL_SEED=<yyyymmdd>000 RIVET_SIGKILL_SEEDS=40 build/asan/tests/system/rivet_system_test --gtest_filter=SystemTest.AcknowledgedPublishesSurviveSigkillAtSeededPoints`, `ctest --test-dir build/asan -L bench`, and the `rivet-bench` runs listed in the workflow for 120 s each; a benchmark run fails unless `rivetd` exits with 0 after SIGTERM, so a leak or UB report from the server fails it |
 
 Three different claims can be made about a check, and only the evidence for
 each establishes it: the check is *configured* (it is in the workflow file);
