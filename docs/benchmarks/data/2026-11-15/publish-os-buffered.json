@@ -1,0 +1,1227 @@
+{
+ "schema_version": 1,
+ "tool": "rivet-bench",
+ "started_utc": "2026-11-15T18:05:56Z",
+ "command_line": "build/release/bench/rivet-bench publish --durability os-buffered --json results/publish-os-buffered.json",
+ "workload": "publish",
+ "target": {
+  "mode": "spawned",
+  "rivetd": "build/release/apps/rivetd/rivetd"
+ },
+ "timing": {
+  "warmup_seconds": 2,
+  "measurement_seconds": 10,
+  "repetitions": 3,
+  "seed": 1
+ },
+ "environment": {
+  "build": {
+   "commit": "5e9cc8007d0a7c554e9050d7f4b14f99399eca50",
+   "commit_dirty": false,
+   "build_type": "RelWithDebInfo",
+   "compiler": "GNU 13.3.0",
+   "cxx_flags": "-O2 -g -DNDEBUG",
+   "sanitizer": ""
+  },
+  "machine": {
+   "cpu_model": "AMD Ryzen 5 5600G with Radeon Graphics",
+   "logical_cpus": 12,
+   "cpu_governor": "powersave",
+   "memory_total": "24490196 kB",
+   "kernel": "Linux 7.0.0-43-generic x86_64",
+   "os": "Zorin OS 18.1",
+   "load_average_at_start": "34.23 28.40 34.19",
+   "pressure_at_start": {
+    "cpu": "avg10=73.33 avg60=63.23 avg300=48.30 total=10208212176",
+    "memory": "avg10=0.40 avg60=0.14 avg300=0.92 total=139697164",
+    "io": "avg10=0.60 avg60=0.97 avg300=2.88 total=499403078"
+   }
+  },
+  "storage": {
+   "data_dir": "/tmp/rivet-bench-916309-publish",
+   "filesystem": "ext4",
+   "device": "/dev/nvme0n1p3",
+   "device_model": "MSI M461 1TB",
+   "rotational": "0"
+  }
+ },
+ "results": [
+  {
+   "workload": "publish",
+   "parameters": {
+    "payload_bytes": 100,
+    "batch_records": 1,
+    "producers": 1,
+    "in_flight_per_producer": 1,
+    "partitions": 1,
+    "durability": "os-buffered",
+    "load_model": "closed"
+   },
+   "repetitions": [
+    {
+     "seconds": 10.002521718,
+     "requests": 3225,
+     "records": 3225,
+     "payload_bytes": 322500,
+     "records_per_second": 322.41869509730367,
+     "payload_mib_per_second": 0.03074824286435162,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 3225,
+      "min": 137938,
+      "mean": 3095687.565891473,
+      "p50": 2506751,
+      "p90": 7077887,
+      "p99": 10616831,
+      "p99_9": null,
+      "max": 41015893
+     },
+     "server": {
+      "rss_kib_start": 8052,
+      "rss_kib_end": 8100,
+      "peak_rss_kib": 8100,
+      "cpu_seconds": 1.1099999999999999,
+      "cpu_cores_used": 0.11097196717162322,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 3226,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000107369,
+     "requests": 7746,
+     "records": 7746,
+     "payload_bytes": 774600,
+     "records_per_second": 774.5916832865557,
+     "payload_mib_per_second": 0.07387081940522724,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 7746,
+      "min": 109233,
+      "mean": 1287709.1824167313,
+      "p50": 387071,
+      "p90": 3801087,
+      "p99": 6356991,
+      "p99_9": null,
+      "max": 18657513
+     },
+     "server": {
+      "rss_kib_start": 8108,
+      "rss_kib_end": 8136,
+      "peak_rss_kib": 8136,
+      "cpu_seconds": 1.7100000000000002,
+      "cpu_cores_used": 0.17099807444198314,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 7747,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000101519,
+     "requests": 3742,
+     "records": 3742,
+     "payload_bytes": 374200,
+     "records_per_second": 374.1962011975851,
+     "payload_mib_per_second": 0.035686130637892256,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 3742,
+      "min": 153652,
+      "mean": 2667263.4131480493,
+      "p50": 2998271,
+      "p90": 4095999,
+      "p99": 6062079,
+      "p99_9": null,
+      "max": 10844543
+     },
+     "server": {
+      "rss_kib_start": 8136,
+      "rss_kib_end": 8148,
+      "peak_rss_kib": 8148,
+      "cpu_seconds": 1.6599999999999997,
+      "cpu_cores_used": 0.16599823711532163,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 3744,
+      "rivet_retention_segments_removed_total": 0
+     }
+    }
+   ],
+   "summary": {
+    "records_per_second": {
+     "mean": 490.40219319381487,
+     "stddev": 247.4731848986274,
+     "min": 322.41869509730367,
+     "max": 774.5916832865557,
+     "samples": 3
+    },
+    "payload_mib_per_second": {
+     "mean": 0.04676839763582371,
+     "stddev": 0.023600882043707597,
+     "min": 0.03074824286435162,
+     "max": 0.07387081940522724,
+     "samples": 3
+    },
+    "ack_latency_ns": {
+     "count": 14713,
+     "min": 109233,
+     "mean": 2034873.0659280908,
+     "p50": 1351679,
+     "p90": 4227071,
+     "p99": 8519679,
+     "p99_9": 12058623,
+     "max": 41015893
+    }
+   }
+  },
+  {
+   "workload": "publish",
+   "parameters": {
+    "payload_bytes": 100,
+    "batch_records": 10,
+    "producers": 1,
+    "in_flight_per_producer": 1,
+    "partitions": 1,
+    "durability": "os-buffered",
+    "load_model": "closed"
+   },
+   "repetitions": [
+    {
+     "seconds": 10.000395632,
+     "requests": 19120,
+     "records": 191200,
+     "payload_bytes": 19120000,
+     "records_per_second": 19119.243581542334,
+     "payload_mib_per_second": 1.823353155283197,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 19120,
+      "min": 141710,
+      "mean": 519333.91370292887,
+      "p50": 335871,
+      "p90": 860159,
+      "p99": 4079615,
+      "p99_9": 7143423,
+      "max": 14849506
+     },
+     "server": {
+      "rss_kib_start": 8248,
+      "rss_kib_end": 8452,
+      "peak_rss_kib": 8452,
+      "cpu_seconds": 4.58,
+      "cpu_cores_used": 0.4579815481524157,
+      "rivet_storage_syncs_total": 9,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 19122,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000199301,
+     "requests": 5987,
+     "records": 59870,
+     "payload_bytes": 5987000,
+     "records_per_second": 5986.880680869342,
+     "payload_mib_per_second": 0.5709534340733854,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 5987,
+      "min": 153793,
+      "mean": 1665650.643561049,
+      "p50": 1081343,
+      "p90": 3997695,
+      "p99": 7012351,
+      "p99_9": null,
+      "max": 14318636
+     },
+     "server": {
+      "rss_kib_start": 8464,
+      "rss_kib_end": 8488,
+      "peak_rss_kib": 8488,
+      "cpu_seconds": 1.9399999999999995,
+      "cpu_cores_used": 0.19399604963904155,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 5989,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000106957,
+     "requests": 11830,
+     "records": 118300,
+     "payload_bytes": 11830000,
+     "records_per_second": 11829.873471222314,
+     "payload_mib_per_second": 1.1281846495840373,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 11830,
+      "min": 144783,
+      "mean": 841467.3128486897,
+      "p50": 358399,
+      "p90": 1228799,
+      "p99": 5308415,
+      "p99_9": 20054015,
+      "max": 704681645
+     },
+     "server": {
+      "rss_kib_start": 8500,
+      "rss_kib_end": 8548,
+      "peak_rss_kib": 8548,
+      "cpu_seconds": 3.24,
+      "cpu_cores_used": 0.3239963332038986,
+      "rivet_storage_syncs_total": 8,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 11833,
+      "rivet_retention_segments_removed_total": 0
+     }
+    }
+   ],
+   "summary": {
+    "records_per_second": {
+     "mean": 12311.999244544662,
+     "stddev": 6579.44319716489,
+     "min": 5986.880680869342,
+     "max": 19119.243581542334,
+     "samples": 3
+    },
+    "payload_mib_per_second": {
+     "mean": 1.17416374631354,
+     "stddev": 0.6274645993389979,
+     "min": 0.5709534340733854,
+     "max": 1.823353155283197,
+     "samples": 3
+    },
+    "ack_latency_ns": {
+     "count": 36937,
+     "min": 141710,
+     "mean": 808308.0148360722,
+     "p50": 350207,
+     "p90": 1957887,
+     "p99": 5537791,
+     "p99_9": 10747903,
+     "max": 704681645
+    }
+   }
+  },
+  {
+   "workload": "publish",
+   "parameters": {
+    "payload_bytes": 100,
+    "batch_records": 100,
+    "producers": 1,
+    "in_flight_per_producer": 1,
+    "partitions": 1,
+    "durability": "os-buffered",
+    "load_model": "closed"
+   },
+   "repetitions": [
+    {
+     "seconds": 10.000087602,
+     "requests": 6376,
+     "records": 637600,
+     "payload_bytes": 63760000,
+     "records_per_second": 63759.44145454097,
+     "payload_mib_per_second": 6.080574174360367,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 6376,
+      "min": 198352,
+      "mean": 1562088.394604768,
+      "p50": 679935,
+      "p90": 3768319,
+      "p99": 8028159,
+      "p99_9": null,
+      "max": 437619607
+     },
+     "server": {
+      "rss_kib_start": 8620,
+      "rss_kib_end": 8876,
+      "peak_rss_kib": 8876,
+      "cpu_seconds": 2.629999999999999,
+      "cpu_cores_used": 0.26299753445071394,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 6379,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000085544,
+     "requests": 11087,
+     "records": 1108700,
+     "payload_bytes": 110870000,
+     "records_per_second": 110869.05158178516,
+     "payload_mib_per_second": 10.573296697786823,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 11087,
+      "min": 195698,
+      "mean": 897622.2700459998,
+      "p50": 393215,
+      "p90": 2179071,
+      "p99": 6094847,
+      "p99_9": 12910591,
+      "max": 23446950
+     },
+     "server": {
+      "rss_kib_start": 8960,
+      "rss_kib_end": 9372,
+      "peak_rss_kib": 9372,
+      "cpu_seconds": 3.4400000000000013,
+      "cpu_cores_used": 0.3439968771275502,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 11088,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000096189,
+     "requests": 20512,
+     "records": 2051200,
+     "payload_bytes": 205120000,
+     "records_per_second": 205118.02699021017,
+     "payload_mib_per_second": 19.56157941724874,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 20512,
+      "min": 176840,
+      "mean": 484606.91887675505,
+      "p50": 344063,
+      "p90": 485375,
+      "p99": 3997695,
+      "p99_9": 7012351,
+      "max": 40842768
+     },
+     "server": {
+      "rss_kib_start": 9484,
+      "rss_kib_end": 9948,
+      "peak_rss_kib": 9948,
+      "cpu_seconds": 4.850000000000001,
+      "cpu_cores_used": 0.48499503340836053,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 20514,
+      "rivet_retention_segments_removed_total": 0
+     }
+    }
+   ],
+   "summary": {
+    "records_per_second": {
+     "mean": 126582.17334217876,
+     "stddev": 71977.35110959553,
+     "min": 63759.44145454097,
+     "max": 205118.02699021017,
+     "samples": 3
+    },
+    "payload_mib_per_second": {
+     "mean": 12.071816763131977,
+     "stddev": 6.864295111617615,
+     "min": 6.080574174360367,
+     "max": 19.56157941724874,
+     "samples": 3
+    },
+    "ack_latency_ns": {
+     "count": 37975,
+     "min": 176840,
+     "mean": 786097.9810928243,
+     "p50": 368639,
+     "p90": 1900543,
+     "p99": 5865471,
+     "p99_9": 12910591,
+     "max": 437619607
+    }
+   }
+  },
+  {
+   "workload": "publish",
+   "parameters": {
+    "payload_bytes": 1000,
+    "batch_records": 1,
+    "producers": 1,
+    "in_flight_per_producer": 1,
+    "partitions": 1,
+    "durability": "os-buffered",
+    "load_model": "closed"
+   },
+   "repetitions": [
+    {
+     "seconds": 10.000094046,
+     "requests": 23696,
+     "records": 23696,
+     "payload_bytes": 23696000,
+     "records_per_second": 2369.577715069421,
+     "payload_mib_per_second": 2.259805407590314,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 23696,
+      "min": 132561,
+      "mean": 418920.3072248481,
+      "p50": 280575,
+      "p90": 493567,
+      "p99": 3784703,
+      "p99_9": 6946815,
+      "max": 10380374
+     },
+     "server": {
+      "rss_kib_start": 10000,
+      "rss_kib_end": 10004,
+      "peak_rss_kib": 10004,
+      "cpu_seconds": 4.539999999999999,
+      "cpu_cores_used": 0.4539954481962368,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 23699,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000089516,
+     "requests": 18414,
+     "records": 18414,
+     "payload_bytes": 18414000,
+     "records_per_second": 1841.3835166713122,
+     "payload_mib_per_second": 1.7560801665032504,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 18414,
+      "min": 150091,
+      "mean": 539853.7705007059,
+      "p50": 329727,
+      "p90": 942079,
+      "p99": 4227071,
+      "p99_9": 7471103,
+      "max": 12189639
+     },
+     "server": {
+      "rss_kib_start": 10004,
+      "rss_kib_end": 10204,
+      "peak_rss_kib": 10204,
+      "cpu_seconds": 4.390000000000001,
+      "cpu_cores_used": 0.4389957912595501,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 18417,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000090848,
+     "requests": 7781,
+     "records": 7781,
+     "payload_bytes": 7781000,
+     "records_per_second": 778.0929311813388,
+     "payload_mib_per_second": 0.7420472442448987,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 7781,
+      "min": 140732,
+      "mean": 1277390.132373731,
+      "p50": 391167,
+      "p90": 3588095,
+      "p99": 7012351,
+      "p99_9": null,
+      "max": 15276247
+     },
+     "server": {
+      "rss_kib_start": 10216,
+      "rss_kib_end": 10492,
+      "peak_rss_kib": 10492,
+      "cpu_seconds": 2.3500000000000014,
+      "cpu_cores_used": 0.23499774037922755,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 7785,
+      "rivet_retention_segments_removed_total": 0
+     }
+    }
+   ],
+   "summary": {
+    "records_per_second": {
+     "mean": 1663.0180543073575,
+     "stddev": 810.5964673991953,
+     "min": 778.0929311813388,
+     "max": 2369.577715069421,
+     "samples": 3
+    },
+    "payload_mib_per_second": {
+     "mean": 1.585977606112821,
+     "stddev": 0.7730450319282486,
+     "min": 0.7420472442448987,
+     "max": 2.259805407590314,
+     "samples": 3
+    },
+    "ack_latency_ns": {
+     "count": 49891,
+     "min": 132561,
+     "mean": 597441.9344170291,
+     "p50": 311295,
+     "p90": 1155071,
+     "p99": 4980735,
+     "p99_9": 8454143,
+     "max": 15276247
+    }
+   }
+  },
+  {
+   "workload": "publish",
+   "parameters": {
+    "payload_bytes": 1000,
+    "batch_records": 10,
+    "producers": 1,
+    "in_flight_per_producer": 1,
+    "partitions": 1,
+    "durability": "os-buffered",
+    "load_model": "closed"
+   },
+   "repetitions": [
+    {
+     "seconds": 10.00010684,
+     "requests": 4862,
+     "records": 48620,
+     "payload_bytes": 48620000,
+     "records_per_second": 4861.948054946981,
+     "payload_mib_per_second": 4.636714987704258,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 4862,
+      "min": 163640,
+      "mean": 2051229.0826820238,
+      "p50": 1597439,
+      "p90": 3653631,
+      "p99": 6160383,
+      "p99_9": null,
+      "max": 483373305
+     },
+     "server": {
+      "rss_kib_start": 10248,
+      "rss_kib_end": 10248,
+      "peak_rss_kib": 10248,
+      "cpu_seconds": 1.8900000000000006,
+      "cpu_cores_used": 0.18899787381171926,
+      "rivet_storage_syncs_total": 9,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 4864,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000665985,
+     "requests": 7554,
+     "records": 75540,
+     "payload_bytes": 75540000,
+     "records_per_second": 7553.49694843348,
+     "payload_mib_per_second": 7.203576038773995,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 7554,
+      "min": 168250,
+      "mean": 1212311.7005559967,
+      "p50": 446463,
+      "p90": 2719743,
+      "p99": 7176191,
+      "p99_9": null,
+      "max": 456022808
+     },
+     "server": {
+      "rss_kib_start": 10452,
+      "rss_kib_end": 10520,
+      "peak_rss_kib": 10520,
+      "cpu_seconds": 2.5899999999999963,
+      "cpu_cores_used": 0.2589826038018249,
+      "rivet_storage_syncs_total": 8,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 7556,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000251729,
+     "requests": 8578,
+     "records": 85780,
+     "payload_bytes": 85780000,
+     "records_per_second": 8577.784072299326,
+     "payload_mib_per_second": 8.180412361430479,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 8578,
+      "min": 163222,
+      "mean": 1159547.715667988,
+      "p50": 438271,
+      "p90": 3014655,
+      "p99": 7602175,
+      "p99_9": null,
+      "max": 35412192
+     },
+     "server": {
+      "rss_kib_start": 10520,
+      "rss_kib_end": 10752,
+      "peak_rss_kib": 10752,
+      "cpu_seconds": 2.8500000000000014,
+      "cpu_cores_used": 0.2849926785950856,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 8579,
+      "rivet_retention_segments_removed_total": 0
+     }
+    }
+   ],
+   "summary": {
+    "records_per_second": {
+     "mean": 6997.743025226596,
+     "stddev": 1919.2462437981005,
+     "min": 4861.948054946981,
+     "max": 8577.784072299326,
+     "samples": 3
+    },
+    "payload_mib_per_second": {
+     "mean": 6.673567795969578,
+     "stddev": 1.8303358495694166,
+     "min": 4.636714987704258,
+     "max": 8.180412361430479,
+     "samples": 3
+    },
+    "ack_latency_ns": {
+     "count": 20994,
+     "min": 163222,
+     "mean": 1385037.5674478423,
+     "p50": 489471,
+     "p90": 3145727,
+     "p99": 7274495,
+     "p99_9": 17825791,
+     "max": 483373305
+    }
+   }
+  },
+  {
+   "workload": "publish",
+   "parameters": {
+    "payload_bytes": 1000,
+    "batch_records": 100,
+    "producers": 1,
+    "in_flight_per_producer": 1,
+    "partitions": 1,
+    "durability": "os-buffered",
+    "load_model": "closed"
+   },
+   "repetitions": [
+    {
+     "seconds": 10.000096374,
+     "requests": 3796,
+     "records": 379600,
+     "payload_bytes": 379600000,
+     "records_per_second": 37959.63416782167,
+     "payload_mib_per_second": 36.20112816602866,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 3796,
+      "min": 469550,
+      "mean": 2628011.437565859,
+      "p50": 1826815,
+      "p90": 5177343,
+      "p99": 10944511,
+      "p99_9": null,
+      "max": 65593200
+     },
+     "server": {
+      "rss_kib_start": 11076,
+      "rss_kib_end": 11148,
+      "peak_rss_kib": 11148,
+      "cpu_seconds": 2.6299999999999955,
+      "cpu_cores_used": 0.2629973166383779,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 3798,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.00079923,
+     "requests": 3976,
+     "records": 397600,
+     "payload_bytes": 397600000,
+     "records_per_second": 39756.822515474094,
+     "payload_mib_per_second": 37.91506053492937,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 3976,
+      "min": 494972,
+      "mean": 2509939.4881790746,
+      "p50": 1622015,
+      "p90": 5079039,
+      "p99": 11141119,
+      "p99_9": null,
+      "max": 49334062
+     },
+     "server": {
+      "rss_kib_start": 11148,
+      "rss_kib_end": 11208,
+      "peak_rss_kib": 11208,
+      "cpu_seconds": 2.940000000000005,
+      "cpu_cores_used": 0.29397628278724114,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 3977,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000094827,
+     "requests": 4392,
+     "records": 439200,
+     "payload_bytes": 439200000,
+     "records_per_second": 43919.58352376532,
+     "payload_mib_per_second": 41.88497879387409,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 4392,
+      "min": 402990,
+      "mean": 2271240.609517304,
+      "p50": 1343487,
+      "p90": 3899391,
+      "p99": 9699327,
+      "p99_9": null,
+      "max": 371204954
+     },
+     "server": {
+      "rss_kib_start": 11208,
+      "rss_kib_end": 11272,
+      "peak_rss_kib": 11272,
+      "cpu_seconds": 3.259999999999998,
+      "cpu_cores_used": 0.3259967219725617,
+      "rivet_storage_syncs_total": 9,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 4394,
+      "rivet_retention_segments_removed_total": 0
+     }
+    }
+   ],
+   "summary": {
+    "records_per_second": {
+     "mean": 40545.34673568703,
+     "stddev": 3057.217184916718,
+     "min": 37959.63416782167,
+     "max": 43919.58352376532,
+     "samples": 3
+    },
+    "payload_mib_per_second": {
+     "mean": 38.6670558316107,
+     "stddev": 2.915589508930889,
+     "min": 36.20112816602866,
+     "max": 41.88497879387409,
+     "samples": 3
+    },
+    "ack_latency_ns": {
+     "count": 12164,
+     "min": 402990,
+     "mean": 2460600.0969253536,
+     "p50": 1531903,
+     "p90": 4849663,
+     "p99": 10813439,
+     "p99_9": 44040191,
+     "max": 371204954
+    }
+   }
+  },
+  {
+   "workload": "publish",
+   "parameters": {
+    "payload_bytes": 10000,
+    "batch_records": 1,
+    "producers": 1,
+    "in_flight_per_producer": 1,
+    "partitions": 1,
+    "durability": "os-buffered",
+    "load_model": "closed"
+   },
+   "repetitions": [
+    {
+     "seconds": 10.00008696,
+     "requests": 14051,
+     "records": 14051,
+     "payload_bytes": 140510000,
+     "records_per_second": 1405.0877813566533,
+     "payload_mib_per_second": 13.399961293760807,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 14051,
+      "min": 191507,
+      "mean": 707441.4124973312,
+      "p50": 411647,
+      "p90": 1253375,
+      "p99": 4718591,
+      "p99_9": 10551295,
+      "max": 37876231
+     },
+     "server": {
+      "rss_kib_start": 11292,
+      "rss_kib_end": 11516,
+      "peak_rss_kib": 11516,
+      "cpu_seconds": 4.389999999999986,
+      "cpu_cores_used": 0.43899590961171125,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 14054,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000097239,
+     "requests": 14172,
+     "records": 14172,
+     "payload_bytes": 141720000,
+     "records_per_second": 1417.1862194229209,
+     "payload_mib_per_second": 13.51534099028512,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 14172,
+      "min": 168530,
+      "mean": 702170.2721563646,
+      "p50": 389119,
+      "p90": 1335295,
+      "p99": 4980735,
+      "p99_9": 12058623,
+      "max": 22963091
+     },
+     "server": {
+      "rss_kib_start": 11604,
+      "rss_kib_end": 12028,
+      "peak_rss_kib": 12028,
+      "cpu_seconds": 4.340000000000003,
+      "cpu_cores_used": 0.43399557072800465,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 14176,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000095568,
+     "requests": 15203,
+     "records": 15203,
+     "payload_bytes": 152030000,
+     "records_per_second": 1520.2854709358112,
+     "payload_mib_per_second": 14.498572072370637,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 15203,
+      "min": 143806,
+      "mean": 654440.6573044794,
+      "p50": 382975,
+      "p90": 1097727,
+      "p99": 4816895,
+      "p99_9": 9895935,
+      "max": 21995707
+     },
+     "server": {
+      "rss_kib_start": 12028,
+      "rss_kib_end": 12436,
+      "peak_rss_kib": 12436,
+      "cpu_seconds": 4.47999999999999,
+      "cpu_cores_used": 0.4479954432591474,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 15206,
+      "rivet_retention_segments_removed_total": 0
+     }
+    }
+   ],
+   "summary": {
+    "records_per_second": {
+     "mean": 1447.5198239051285,
+     "stddev": 63.30657621255676,
+     "min": 1405.0877813566533,
+     "max": 1520.2854709358112,
+     "samples": 3
+    },
+    "payload_mib_per_second": {
+     "mean": 13.804624785472187,
+     "stddev": 0.6037385579353031,
+     "min": 13.399961293760807,
+     "max": 14.498572072370637,
+     "samples": 3
+    },
+    "ack_latency_ns": {
+     "count": 43426,
+     "min": 143806,
+     "mean": 687166.160756229,
+     "p50": 393215,
+     "p90": 1228799,
+     "p99": 4849663,
+     "p99_9": 10682367,
+     "max": 37876231
+    }
+   }
+  },
+  {
+   "workload": "publish",
+   "parameters": {
+    "payload_bytes": 10000,
+    "batch_records": 10,
+    "producers": 1,
+    "in_flight_per_producer": 1,
+    "partitions": 1,
+    "durability": "os-buffered",
+    "load_model": "closed"
+   },
+   "repetitions": [
+    {
+     "seconds": 10.000086069,
+     "requests": 7737,
+     "records": 77370,
+     "payload_bytes": 773700000,
+     "records_per_second": 7736.933408987842,
+     "payload_mib_per_second": 73.78514679897158,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 7737,
+      "min": 327142,
+      "mean": 1288689.5154452631,
+      "p50": 720895,
+      "p90": 2916351,
+      "p99": 6979583,
+      "p99_9": null,
+      "max": 60467627
+     },
+     "server": {
+      "rss_kib_start": 12436,
+      "rss_kib_end": 12480,
+      "peak_rss_kib": 12480,
+      "cpu_seconds": 4.409999999999997,
+      "cpu_cores_used": 0.4409959949184734,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 7740,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.001394766,
+     "requests": 3913,
+     "records": 39130,
+     "payload_bytes": 391300000,
+     "records_per_second": 3912.454304175998,
+     "payload_mib_per_second": 37.31207184005736,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 3913,
+      "min": 366602,
+      "mean": 2549893.12420138,
+      "p50": 2080767,
+      "p90": 4980735,
+      "p99": 8978431,
+      "p99_9": null,
+      "max": 43572921
+     },
+     "server": {
+      "rss_kib_start": 12488,
+      "rss_kib_end": 12508,
+      "peak_rss_kib": 12508,
+      "cpu_seconds": 2.3900000000000006,
+      "cpu_cores_used": 0.23896651952409217,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 3914,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000086328,
+     "requests": 5705,
+     "records": 57050,
+     "payload_bytes": 570500000,
+     "records_per_second": 5704.950750301163,
+     "payload_mib_per_second": 54.406650069247846,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 5705,
+      "min": 341179,
+      "mean": 1748146.0985100789,
+      "p50": 835583,
+      "p90": 3637247,
+      "p99": 6815743,
+      "p99_9": null,
+      "max": 301896399
+     },
+     "server": {
+      "rss_kib_start": 12508,
+      "rss_kib_end": 12540,
+      "peak_rss_kib": 12540,
+      "cpu_seconds": 3.6599999999999966,
+      "cpu_cores_used": 0.36599659249852423,
+      "rivet_storage_syncs_total": 9,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 5707,
+      "rivet_retention_segments_removed_total": 0
+     }
+    }
+   ],
+   "summary": {
+    "records_per_second": {
+     "mean": 5784.779487821667,
+     "stddev": 1913.4888492714529,
+     "min": 3912.454304175998,
+     "max": 7736.933408987842,
+     "samples": 3
+    },
+    "payload_mib_per_second": {
+     "mean": 55.167956236092266,
+     "stddev": 18.24845170279935,
+     "min": 37.31207184005736,
+     "max": 73.78514679897158,
+     "samples": 3
+    },
+    "ack_latency_ns": {
+     "count": 17355,
+     "min": 327142,
+     "mean": 1724085.0514549122,
+     "p50": 819199,
+     "p90": 3981311,
+     "p99": 7274495,
+     "p99_9": 36700159,
+     "max": 301896399
+    }
+   }
+  },
+  {
+   "workload": "publish",
+   "parameters": {
+    "payload_bytes": 10000,
+    "batch_records": 100,
+    "producers": 1,
+    "in_flight_per_producer": 1,
+    "partitions": 1,
+    "durability": "os-buffered",
+    "load_model": "closed"
+   },
+   "repetitions": [
+    {
+     "seconds": 10.000574505,
+     "requests": 1201,
+     "records": 120100,
+     "payload_bytes": 1201000000,
+     "records_per_second": 12009.31005913245,
+     "payload_mib_per_second": 114.52970561153839,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 1201,
+      "min": 3866957,
+      "mean": 8316059.445462115,
+      "p50": 7176191,
+      "p90": 11403263,
+      "p99": 36175871,
+      "p99_9": null,
+      "max": 48961674
+     },
+     "server": {
+      "rss_kib_start": 16092,
+      "rss_kib_end": 16092,
+      "peak_rss_kib": 16092,
+      "cpu_seconds": 4.670000000000002,
+      "cpu_cores_used": 0.46697283296819386,
+      "rivet_storage_syncs_total": 10,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 1202,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000119737,
+     "requests": 435,
+     "records": 43500,
+     "payload_bytes": 435000000,
+     "records_per_second": 4349.94791502865,
+     "payload_mib_per_second": 41.4843360426774,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 435,
+      "min": 4143603,
+      "mean": 21204580.2091954,
+      "p50": 7438335,
+      "p90": 12845055,
+      "p99": null,
+      "p99_9": null,
+      "max": 2338060962
+     },
+     "server": {
+      "rss_kib_start": 16100,
+      "rss_kib_end": 16104,
+      "peak_rss_kib": 16104,
+      "cpu_seconds": 1.6299999999999955,
+      "cpu_cores_used": 0.16299792992628948,
+      "rivet_storage_syncs_total": 6,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 436,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.005939474,
+     "requests": 992,
+     "records": 99200,
+     "payload_bytes": 992000000,
+     "records_per_second": 9914.111539227966,
+     "payload_mib_per_second": 94.54833544948545,
+     "errors": 0,
+     "ack_latency_ns": {
+      "count": 992,
+      "min": 3646466,
+      "mean": 8343846.518145162,
+      "p50": 7110655,
+      "p90": 11862015,
+      "p99": null,
+      "p99_9": null,
+      "max": 73659098
+     },
+     "server": {
+      "rss_kib_start": 16108,
+      "rss_kib_end": 16124,
+      "peak_rss_kib": 16124,
+      "cpu_seconds": 3.8699999999999903,
+      "cpu_cores_used": 0.3867700763285999,
+      "rivet_storage_syncs_total": 9,
+      "rivet_publish_acks_durable_total": 0,
+      "rivet_publish_acks_written_total": 994,
+      "rivet_retention_segments_removed_total": 0
+     }
+    }
+   ],
+   "summary": {
+    "records_per_second": {
+     "mean": 8757.789837796356,
+     "stddev": 3958.4424994603446,
+     "min": 4349.94791502865,
+     "max": 12009.31005913245,
+     "samples": 3
+    },
+    "payload_mib_per_second": {
+     "mean": 83.52079236790041,
+     "stddev": 37.75064944706291,
+     "min": 41.4843360426774,
+     "max": 114.52970561153839,
+     "samples": 3
+    },
+    "ack_latency_ns": {
+     "count": 2628,
+     "min": 3646466,
+     "mean": 10459922.195966514,
+     "p50": 7176191,
+     "p90": 11862015,
+     "p99": 38273023,
+     "p99_9": null,
+     "max": 2338060962
+    }
+   }
+  }
+ ],
+ "finished_utc": "2026-11-15T18:11:25Z",
+ "load_average_at_end": "16.29 21.82 29.67",
+ "pressure_at_end": {
+  "cpu": "avg10=22.30 avg60=19.80 avg300=31.99 total=10295665878",
+  "memory": "avg10=0.00 avg60=0.00 avg300=0.27 total=139697286",
+  "io": "avg10=2.63 avg60=2.60 avg300=3.43 total=513110949"
+ }
+}

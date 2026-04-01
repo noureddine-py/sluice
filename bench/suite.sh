@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the measurements reported in docs/benchmarks/results.md: one
 # rivet-bench invocation per line below, each writing NAME.json (raw) and
-# NAME.txt (summary) into OUT_DIR. Takes about 25 minutes.
+# NAME.txt (summary) into OUT_DIR. Takes about 20 minutes.
 #
 #   bench/suite.sh BUILD_DIR OUT_DIR [NAME...]
 #

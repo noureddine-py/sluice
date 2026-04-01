@@ -1,0 +1,194 @@
+{
+ "schema_version": 1,
+ "tool": "rivet-bench",
+ "started_utc": "2026-11-15T18:13:52Z",
+ "command_line": "build/release/bench/rivet-bench publish --payload-bytes 1000 --batch-records 10 --model open --rate 1000 --json results/publish-open-1000.json",
+ "workload": "publish",
+ "target": {
+  "mode": "spawned",
+  "rivetd": "build/release/apps/rivetd/rivetd"
+ },
+ "timing": {
+  "warmup_seconds": 2,
+  "measurement_seconds": 10,
+  "repetitions": 3,
+  "seed": 1
+ },
+ "environment": {
+  "build": {
+   "commit": "5e9cc8007d0a7c554e9050d7f4b14f99399eca50",
+   "commit_dirty": false,
+   "build_type": "RelWithDebInfo",
+   "compiler": "GNU 13.3.0",
+   "cxx_flags": "-O2 -g -DNDEBUG",
+   "sanitizer": ""
+  },
+  "machine": {
+   "cpu_model": "AMD Ryzen 5 5600G with Radeon Graphics",
+   "logical_cpus": 12,
+   "cpu_governor": "powersave",
+   "memory_total": "24490196 kB",
+   "kernel": "Linux 7.0.0-43-generic x86_64",
+   "os": "Zorin OS 18.1",
+   "load_average_at_start": "12.32 19.36 27.70",
+   "pressure_at_start": {
+    "cpu": "avg10=0.67 avg60=12.94 avg300=26.47 total=10324068166",
+    "memory": "avg10=0.00 avg60=0.00 avg300=0.15 total=139697358",
+    "io": "avg10=1.12 avg60=2.60 avg300=3.61 total=520109230"
+   }
+  },
+  "storage": {
+   "data_dir": "/tmp/rivet-bench-929184-publish",
+   "filesystem": "ext4",
+   "device": "/dev/nvme0n1p3",
+   "device_model": "MSI M461 1TB",
+   "rotational": "0"
+  }
+ },
+ "results": [
+  {
+   "workload": "publish",
+   "parameters": {
+    "payload_bytes": 1000,
+    "batch_records": 10,
+    "producers": 1,
+    "in_flight_per_producer": 1,
+    "partitions": 1,
+    "durability": "fsync",
+    "load_model": "open",
+    "target_batches_per_second": 1000
+   },
+   "repetitions": [
+    {
+     "seconds": 10.000063595,
+     "requests": 7294,
+     "records": 70530,
+     "payload_bytes": 70530000,
+     "records_per_second": 7052.955146731744,
+     "payload_mib_per_second": 6.726222178203339,
+     "errors": 0,
+     "dropped_arrivals": 2870,
+     "saturated": true,
+     "ack_latency_ns": {
+      "count": 7294,
+      "min": 218137987,
+      "mean": 1064738170.4558542,
+      "p50": 629145599,
+      "p90": 2583691263,
+      "p99": 3170893823,
+      "p99_9": null,
+      "max": 3377407247
+     },
+     "server": {
+      "rss_kib_start": 8008,
+      "rss_kib_end": 8344,
+      "peak_rss_kib": 8344,
+      "cpu_seconds": 1.3499999999999999,
+      "cpu_cores_used": 0.13499908962013923,
+      "rivet_storage_syncs_total": 7054,
+      "rivet_publish_acks_durable_total": 7054,
+      "rivet_publish_acks_written_total": 0,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000066252,
+     "requests": 9646,
+     "records": 106280,
+     "payload_bytes": 106280000,
+     "records_per_second": 10627.929587840894,
+     "payload_mib_per_second": 10.135583484497923,
+     "errors": 0,
+     "dropped_arrivals": 374,
+     "saturated": true,
+     "ack_latency_ns": {
+      "count": 9646,
+      "min": 823130,
+      "mean": 248276390.22869584,
+      "p50": 115867647,
+      "p90": 683671551,
+      "p99": 876609535,
+      "p99_9": null,
+      "max": 1230962602
+     },
+     "server": {
+      "rss_kib_start": 8404,
+      "rss_kib_end": 8816,
+      "peak_rss_kib": 8816,
+      "cpu_seconds": 2.17,
+      "cpu_cores_used": 0.21699850019316605,
+      "rivet_storage_syncs_total": 10628,
+      "rivet_publish_acks_durable_total": 10628,
+      "rivet_publish_acks_written_total": 0,
+      "rivet_retention_segments_removed_total": 0
+     }
+    },
+    {
+     "seconds": 10.000074594,
+     "requests": 3063,
+     "records": 21120,
+     "payload_bytes": 21120000,
+     "records_per_second": 2111.9842458647163,
+     "payload_mib_per_second": 2.014145131935803,
+     "errors": 0,
+     "dropped_arrivals": 7014,
+     "saturated": true,
+     "ack_latency_ns": {
+      "count": 3063,
+      "min": 168068759,
+      "mean": 4173910322.8083577,
+      "p50": 4764729343,
+      "p90": 7046430719,
+      "p99": 8168217122,
+      "p99_9": null,
+      "max": 8168217122
+     },
+     "server": {
+      "rss_kib_start": 8836,
+      "rss_kib_end": 8940,
+      "peak_rss_kib": 8940,
+      "cpu_seconds": 0.5,
+      "cpu_cores_used": 0.04999960887305963,
+      "rivet_storage_syncs_total": 2113,
+      "rivet_publish_acks_durable_total": 2112,
+      "rivet_publish_acks_written_total": 0,
+      "rivet_retention_segments_removed_total": 0
+     }
+    }
+   ],
+   "summary": {
+    "records_per_second": {
+     "mean": 6597.622993479119,
+     "stddev": 4276.193025837432,
+     "min": 2111.9842458647163,
+     "max": 10627.929587840894,
+     "samples": 3
+    },
+    "payload_mib_per_second": {
+     "mean": 6.291983598212354,
+     "stddev": 4.078095460736687,
+     "min": 2.014145131935803,
+     "max": 10.135583484497923,
+     "samples": 3
+    },
+    "ack_latency_ns": {
+     "count": 20003,
+     "min": 823130,
+     "mean": 1147116012.3088038,
+     "p50": 497025023,
+     "p90": 3288334335,
+     "p99": 7583301631,
+     "p99_9": 8168217122,
+     "max": 8168217122
+    }
+   }
+  }
+ ],
+ "finished_utc": "2026-11-15T18:14:36Z",
+ "load_average_at_end": "6.87 16.93 26.48",
+ "pressure_at_end": {
+  "cpu": "avg10=0.12 avg60=6.05 avg300=22.61 total=10324344339",
+  "memory": "avg10=0.00 avg60=0.00 avg300=0.12 total=139697358",
+  "io": "avg10=23.05 avg60=10.16 avg300=5.36 total=527323623"
+ }
+}

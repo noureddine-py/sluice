@@ -68,6 +68,7 @@ is generated from the code.
 | Consumer groups | [`docs/contracts/consumer-groups.md`](docs/contracts/consumer-groups.md) |
 | Architecture | [`docs/architecture/overview.md`](docs/architecture/overview.md), [`docs/adr/`](docs/adr/) |
 | Compatibility and upgrades | [`docs/operations/compatibility.md`](docs/operations/compatibility.md) |
+| Benchmarks: method and measured results | [`docs/benchmarks/methodology.md`](docs/benchmarks/methodology.md), [`docs/benchmarks/results.md`](docs/benchmarks/results.md) |
 | Dependencies | [`docs/engineering/dependencies.md`](docs/engineering/dependencies.md) |
 | Working in the repository | [`AGENTS.md`](AGENTS.md) |
 

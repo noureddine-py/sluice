@@ -1,0 +1,138 @@
+{
+ "schema_version": 1,
+ "tool": "rivet-bench",
+ "started_utc": "2026-11-15T18:18:03Z",
+ "command_line": "build/release/bench/rivet-bench retention --json results/retention.json",
+ "workload": "retention",
+ "target": {
+  "mode": "spawned",
+  "rivetd": "build/release/apps/rivetd/rivetd"
+ },
+ "timing": {
+  "warmup_seconds": 2,
+  "measurement_seconds": 10,
+  "repetitions": 3,
+  "seed": 1
+ },
+ "environment": {
+  "build": {
+   "commit": "5e9cc8007d0a7c554e9050d7f4b14f99399eca50",
+   "commit_dirty": false,
+   "build_type": "RelWithDebInfo",
+   "compiler": "GNU 13.3.0",
+   "cxx_flags": "-O2 -g -DNDEBUG",
+   "sanitizer": ""
+  },
+  "machine": {
+   "cpu_model": "AMD Ryzen 5 5600G with Radeon Graphics",
+   "logical_cpus": 12,
+   "cpu_governor": "powersave",
+   "memory_total": "24490196 kB",
+   "kernel": "Linux 7.0.0-43-generic x86_64",
+   "os": "Zorin OS 18.1",
+   "load_average_at_start": "21.24 19.26 25.47",
+   "pressure_at_start": {
+    "cpu": "avg10=16.73 avg60=33.98 avg300=31.45 total=10407986039",
+    "memory": "avg10=0.00 avg60=0.00 avg300=0.05 total=139697362",
+    "io": "avg10=6.60 avg60=3.02 avg300=3.46 total=530855730"
+   }
+  },
+  "storage": {
+   "data_dir": "/tmp/rivet-bench-934271-retention",
+   "filesystem": "ext4",
+   "device": "/dev/nvme0n1p3",
+   "device_model": "MSI M461 1TB",
+   "rotational": "0"
+  }
+ },
+ "results": [
+  {
+   "workload": "retention_with_readers",
+   "parameters": {
+    "payload_bytes": 1000,
+    "segment_bytes": 1048576,
+    "retention_bytes": 4194304,
+    "producers": 1,
+    "readers": 2
+   },
+   "repetitions": [
+    {
+     "seconds": 10.000090218,
+     "published_records_per_second": 14219.871711161395,
+     "publish_errors": 0,
+     "read_records_per_second": 28439.74342232279,
+     "reader_errors": 0,
+     "reader_resets_to_log_start": 0,
+     "fetches_with_non_contiguous_offsets": 0,
+     "server": {
+      "rss_kib_start": 9088,
+      "rss_kib_end": 9464,
+      "peak_rss_kib": 9464,
+      "cpu_seconds": 8.59,
+      "cpu_cores_used": 0.8589915903864309,
+      "rivet_storage_syncs_total": 2844,
+      "rivet_publish_acks_durable_total": 2844,
+      "rivet_publish_acks_written_total": 0,
+      "rivet_retention_segments_removed_total": 148
+     }
+    },
+    {
+     "seconds": 10.000080549,
+     "published_records_per_second": 11339.90865816975,
+     "publish_errors": 0,
+     "read_records_per_second": 22684.817276065325,
+     "reader_errors": 0,
+     "reader_resets_to_log_start": 0,
+     "fetches_with_non_contiguous_offsets": 0,
+     "server": {
+      "rss_kib_start": 14920,
+      "rss_kib_end": 14968,
+      "peak_rss_kib": 17528,
+      "cpu_seconds": 6.060000000000002,
+      "cpu_cores_used": 0.6059947971104707,
+      "rivet_storage_syncs_total": 2269,
+      "rivet_publish_acks_durable_total": 2270,
+      "rivet_publish_acks_written_total": 0,
+      "rivet_retention_segments_removed_total": 120
+     }
+    },
+    {
+     "seconds": 10.001381186,
+     "published_records_per_second": 7833.917990214677,
+     "publish_errors": 0,
+     "read_records_per_second": 15652.838051922243,
+     "reader_errors": 0,
+     "reader_resets_to_log_start": 0,
+     "fetches_with_non_contiguous_offsets": 0,
+     "server": {
+      "rss_kib_start": 16724,
+      "rss_kib_end": 16724,
+      "peak_rss_kib": 17528,
+      "cpu_seconds": 3.3200000000000003,
+      "cpu_cores_used": 0.3319540118546919,
+      "rivet_storage_syncs_total": 1567,
+      "rivet_publish_acks_durable_total": 1567,
+      "rivet_publish_acks_written_total": 0,
+      "rivet_retention_segments_removed_total": 83
+     }
+    }
+   ],
+   "summary": {
+    "published_records_per_second": {
+     "mean": 11131.232786515275,
+     "stddev": 3198.086997890516,
+     "min": 7833.917990214677,
+     "max": 14219.871711161395,
+     "samples": 3
+    }
+   }
+  }
+ ],
+ "finished_utc": "2026-11-15T18:18:39Z",
+ "load_average_at_end": "23.41 19.88 25.40",
+ "pressure_at_end": {
+  "cpu": "avg10=45.98 avg60=33.32 avg300=31.28 total=10420562930",
+  "memory": "avg10=0.00 avg60=0.00 avg300=0.04 total=139697363",
+  "io": "avg10=1.19 avg60=2.19 avg300=3.20 total=531445958"
+ }
+}
