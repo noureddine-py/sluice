@@ -144,16 +144,25 @@ Deduplication is a bounded best-effort mechanism, not exactly-once delivery.
   * a reused sequence with a different record count is `invalid_argument`;
   * an older epoch is `fenced`; a newer epoch must start at sequence 0.
 * State is persisted implicitly: the producer fields are stored in each batch
-  header, and recovery rebuilds the window by scanning the active segment.
-  Producers whose last batch lies in an older (sealed) segment are forgotten at
+  header, and recovery rebuilds the window from the active segment: from its
+  recovery checkpoint (ADR 0007), which records the window's batches inside
+  its durable prefix, and from a scan of the batches after it. Producers
+  whose last batch lies in an older (sealed) segment are forgotten at
   restart, as are producers idle for an hour or evicted (least recently used)
   when more than 1 000 are tracked per partition.
 * A batch for a forgotten producer with a non-zero sequence, or a sequence
   older than the window, is rejected with `unknown_producer`. The SDK reports
   that as `outcome_unknown`, so the application decides.
 
-Status in 0.1: implemented in the broker (`broker/producer_state.hpp`); the
-wire message that hands out producer ids is part of the protocol work.
+Implementation: the broker keeps the windows (`broker/producer_state.hpp`);
+InitProducer (`wire-protocol.md`) hands out producer ids, requiring publish
+permission on at least one topic; the SDK's idempotent producer
+(`ProducerOptions::idempotent`) stamps the fields, keeps at most 5 batches
+per partition in flight, and re-sends a batch whose outcome is unknown until
+its delivery timeout. When a batch fails for good, the batches already in
+flight behind it on that partition are reported as `invalid_argument` ("not
+appended, safe to send again") rather than re-sent, and the producer takes a
+new identity before sending more there.
 
 ## 8. Recovery
 
