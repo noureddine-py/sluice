@@ -262,11 +262,6 @@ Status Daemon::start_components(const Clock& clock) {
                         "allow_insecure_remote is set; traffic is unencrypted or "
                         "unauthenticated"}});
     }
-    obs::log_info("server_listening", {{"address", settings_.listen_address},
-                                       {"port", server_->port()},
-                                       {"tls", tls_ != nullptr},
-                                       {"authentication", authenticator_ != nullptr}});
-
     metrics_.add_collector([this](obs::MetricsWriter& w) {
         broker_->collect_metrics(w);
         const server::ServerStats s = server_->stats();

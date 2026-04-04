@@ -1,10 +1,16 @@
 #include "daemon/daemon.hpp"
 
+#include <cstdio>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include <asio/connect.hpp>
 #include <asio/read.hpp>
 #include <asio/write.hpp>
 #include <gtest/gtest.h>
 
+#include "observability/log.hpp"
 #include "support/temp_dir.hpp"
 
 namespace rivet::daemon {
@@ -19,6 +25,33 @@ config::DaemonSettings settings_for(const test::TempDir& dir, const std::string&
     EXPECT_TRUE(s.ok()) << s.error().to_string();
     return std::move(s).value();
 }
+
+// Captures the process-wide log; take() hands the logger back to stderr
+// before returning the lines, so nothing appends to them afterwards.
+class LogCapture {
+  public:
+    LogCapture() {
+        obs::logger().set_sink([this](std::string_view line) { lines_.emplace_back(line); });
+    }
+    LogCapture(const LogCapture&) = delete;
+    LogCapture& operator=(const LogCapture&) = delete;
+    ~LogCapture() { release(); }
+
+    std::vector<std::string> take() {
+        release();
+        return std::move(lines_);
+    }
+
+  private:
+    static void release() {
+        obs::logger().set_sink([](std::string_view line) {
+            (void)std::fwrite(line.data(), 1, line.size(), stderr);
+            (void)std::fputc('\n', stderr);
+        });
+    }
+
+    std::vector<std::string> lines_;
+};
 
 std::string http_get(std::uint16_t port, const std::string& path) {
     asio::io_context io;
@@ -62,6 +95,26 @@ TEST(Daemon, StartsServesOperationalEndpointsAndStops) {
     EXPECT_NE(metrics.find("rivet_incarnation 1\n"), std::string::npos);
     (*d)->stop();
     (*d)->stop();  // idempotent
+}
+
+TEST(Daemon, LogsItsListenerOnceWithItsSecurity) {
+    test::TempDir dir;
+    LogCapture capture;
+    auto d = Daemon::start(settings_for(dir));
+    ASSERT_TRUE(d.ok()) << d.error().to_string();
+    const std::string port = std::to_string((*d)->port());
+    (*d)->stop();
+    std::vector<std::string> listening;
+    for (std::string& line : capture.take()) {
+        if (line.find(" event=server_listening ") != std::string::npos) {
+            listening.push_back(std::move(line));
+        }
+    }
+    ASSERT_EQ(listening.size(), 1U) << "one listener, one event";
+    EXPECT_NE(listening[0].find(" port=" + port + " "), std::string::npos) << listening[0];
+    EXPECT_NE(listening[0].find(" threads="), std::string::npos) << listening[0];
+    EXPECT_NE(listening[0].find(" tls=false authentication=false"), std::string::npos)
+        << listening[0];
 }
 
 TEST(Daemon, SecondDaemonOnSameDataDirectoryFailsToStart) {

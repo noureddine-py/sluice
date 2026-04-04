@@ -53,6 +53,7 @@ Server::Server(Passkey, const ServerConfig& config, broker::Broker& broker, Serv
       authenticator_(security.authenticator != nullptr ? *security.authenticator
                                                        : open_authenticator()),
       authorizer_(security.authorizer != nullptr ? *security.authorizer : open_authorizer()),
+      authenticating_(security.authenticator != nullptr),
       tls_(security.tls),
       io_(static_cast<int>(config.io_threads)),
       accept_strand_(asio::make_strand(io_)),
@@ -124,9 +125,11 @@ void Server::start() {
     for (std::size_t i = 0; i < config_.io_threads; ++i) {
         threads_.emplace_back([this] { run_io(); });
     }
-    obs::log_info(
-        "server_listening",
-        {{"address", config_.listen_address}, {"port", port_}, {"threads", config_.io_threads}});
+    obs::log_info("server_listening", {{"address", config_.listen_address},
+                                       {"port", port_},
+                                       {"threads", config_.io_threads},
+                                       {"tls", tls_ != nullptr},
+                                       {"authentication", authenticating_}});
 }
 
 void Server::run_io() noexcept {

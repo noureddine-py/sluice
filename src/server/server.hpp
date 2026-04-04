@@ -106,6 +106,7 @@ class Server {
     const ServerConfig config_;
     const Authenticator& authenticator_;
     const Authorizer& authorizer_;
+    const bool authenticating_;  // a real authenticator, not NoAuthentication
     asio::ssl::context* tls_;
     asio::io_context io_;
     asio::strand<asio::io_context::executor_type> accept_strand_;
