@@ -5,14 +5,20 @@ library and operational tools. Applications publish binary records to
 partitioned topics, consume them independently and resume after
 interruption; consumer groups share partitions and record their progress.
 
-**Status: development release 0.1, under active construction.** The storage
-engine, metadata catalog, consumer-group coordinator, broker service,
-configuration, observability and wire codecs are implemented and tested.
-The network server, authentication, client SDK, `rivetctl` and
-`rivet-admin` are in progress; until they land, `rivetd` starts, recovers
-its data directory and serves its operational endpoints, but does not yet
-accept client connections. `docs/engineering/status.md` has the current
-checkpoint.
+**Status: development release 0.1, not yet released.** Implemented and
+tested:
+
+* `rivetd`, the server, with token authentication, ACLs, TLS and
+  per-principal quotas;
+* `librivet`, the C++ client SDK, with an idempotent, compressing producer
+  and a consumer that joins groups;
+* `rivetctl`, which administers and inspects a running server;
+* `rivet-admin`, which verifies, exports, backs up, restores and repairs a
+  data directory offline;
+* `rivet-bench`, a reproducible workload generator.
+
+Work still open, and the measured gaps against the project's own targets,
+are in [`docs/engineering/status.md`](docs/engineering/status.md).
 
 ## Guarantees in one paragraph
 
@@ -28,8 +34,10 @@ full contract, including what is *not* guaranteed, is in
 
 ## Building
 
-Linux, GCC 13 or Clang 18, CMake 3.28+, Ninja. Dependencies (Asio,
-GoogleTest) are fetched at pinned versions.
+Linux, GCC 13 or Clang 18, CMake 3.28+, Ninja, and the OpenSSL 3 development
+files from the system. The other dependencies (Asio, zstd, GoogleTest) are
+fetched at pinned versions; see
+[`docs/engineering/dependencies.md`](docs/engineering/dependencies.md).
 
 ```sh
 cmake --preset dev
@@ -42,15 +50,37 @@ Sanitizer, release, coverage and analysis builds are described in
 
 ## Running
 
+From the source tree after building (`data_dir` is relative to the working
+directory here; use an absolute path on a server):
+
 ```sh
 cat > rivetd.conf <<'CONF'
 [storage]
-data_dir = "/var/lib/rivet"
+data_dir = "rivet-data"
 create_data_dir = true
 CONF
 build/dev/apps/rivetd/rivetd --check-config rivetd.conf
-build/dev/apps/rivetd/rivetd --config rivetd.conf
-curl -s http://127.0.0.1:7401/readyz
+build/dev/apps/rivetd/rivetd --config rivetd.conf &
+until curl -sf http://127.0.0.1:7481/readyz; do sleep 0.2; done   # "ready"
+```
+
+`rivetd` listens on `127.0.0.1:7480` for clients and serves `/livez`,
+`/readyz` and `/metrics` on `127.0.0.1:7481`. Without
+`security.require_authentication` every client acts as `anonymous` with full
+access, which `rivetd` logs as a warning. A non-loopback listener is refused
+unless TLS and authentication are both configured, or
+`allow_insecure_remote` is set, which is for development only
+([`docs/security/threat-model.md`](docs/security/threat-model.md)).
+
+With the server running:
+
+```sh
+rivetctl=build/dev/apps/rivetctl/rivetctl
+$rivetctl topic create orders --partitions 3
+printf 'first\nsecond\nthird\n' | $rivetctl publish orders --key customer-42
+$rivetctl consume orders --group billing    # prints the three records, commits
+$rivetctl consume orders --group billing    # nothing new: resumes after them
+$rivetctl group describe billing            # committed 3, lag 0
 ```
 
 Every option is documented in
@@ -68,6 +98,10 @@ is generated from the code.
 | Consumer groups | [`docs/contracts/consumer-groups.md`](docs/contracts/consumer-groups.md) |
 | Architecture | [`docs/architecture/overview.md`](docs/architecture/overview.md), [`docs/adr/`](docs/adr/) |
 | Compatibility and upgrades | [`docs/operations/compatibility.md`](docs/operations/compatibility.md) |
+| `rivetctl`, `rivet-admin`, runbooks | [`docs/operations/rivetctl.md`](docs/operations/rivetctl.md), [`docs/operations/rivet-admin.md`](docs/operations/rivet-admin.md), [`docs/operations/runbooks.md`](docs/operations/runbooks.md) |
+| Backup and restore | [`docs/operations/backup-and-restore.md`](docs/operations/backup-and-restore.md) |
+| Security model | [`docs/security/threat-model.md`](docs/security/threat-model.md) |
+| Acceptance scenarios and their tests | [`docs/engineering/acceptance.md`](docs/engineering/acceptance.md) |
 | Benchmarks: method and measured results | [`docs/benchmarks/methodology.md`](docs/benchmarks/methodology.md), [`docs/benchmarks/results.md`](docs/benchmarks/results.md) |
 | Dependencies | [`docs/engineering/dependencies.md`](docs/engineering/dependencies.md) |
 | Working in the repository | [`AGENTS.md`](AGENTS.md) |
@@ -79,15 +113,17 @@ is generated from the code.
   unsupported.
 * Process-kill testing does not prove power-loss durability; see
   `delivery.md` section 9 for the storage assumptions.
-* No exactly-once processing, no cross-partition transactions, no
-  compression in 0.1.
+* No exactly-once processing and no cross-partition transactions. Producer
+  deduplication is bounded: it covers a producer's own retries of its last
+  5 batches per partition (`delivery.md` section 7).
 
 ## Provenance
 
 Rivet is being built by AI agents (Noureddine Mermoune, by Noureddine Mermoune) working in three
-roles; see `docs/engineering/contributions.md` once published. Commits are
-authored under the repository owner's placeholder git identity and carry a
-`Rivet-Role` trailer naming the role that did the work.
+roles; [`docs/engineering/contributions.md`](docs/engineering/contributions.md)
+says who did what. Commits are authored under the repository owner's
+placeholder git identity, which names no person, and carry a `Rivet-Role`
+trailer naming the role that did the work.
 
 ## Licence
 
