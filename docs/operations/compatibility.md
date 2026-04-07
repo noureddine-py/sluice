@@ -10,9 +10,12 @@ does when it meets something it does not understand.
 | Structure | Version field | Where specified |
 | --- | --- | --- |
 | Data directory layout | `FORMAT` marker text (`rivet-data-directory 1`) | `docs/contracts/metadata.md` |
-| Segment files | header `format_version` | `docs/contracts/storage-format.md` |
+| Segment files | header `format_version`, and `flags` (unknown bits refused) | `docs/contracts/storage-format.md` |
 | Record batches (disk and wire) | header `format_version` | `docs/contracts/storage-format.md` |
 | Segment indexes | header `format_version` | `docs/contracts/storage-format.md` |
+| Recovery checkpoints (`.ckp`) | header `format_version` | `docs/contracts/storage-format.md` |
+| Repair intent (`REPAIR`) | header version | `docs/contracts/storage-format.md`, `src/storage/repair_apply.hpp` |
+| Backup manifest (`MANIFEST`) | first line `rivet-backup 1` | `docs/operations/backup-and-restore.md` |
 | Catalog snapshot | header `version` | `docs/contracts/metadata.md` |
 | Metadata-log entries | entry `type` (unknown types refused) | `docs/contracts/metadata.md` |
 | Frames | header `version` (frame layer, fixed at 1) | `docs/contracts/wire-protocol.md` |
@@ -27,8 +30,19 @@ does when it meets something it does not understand.
   `unsupported_format` naming the file. For a partition that means the
   partition starts in the failed state; for the catalog snapshot it means the
   server does not start.
-* **Indexes.** Indexes are derived data; an unknown or damaged index is
-  rebuilt from its segment.
+* **Segment flags.** A segment header with a flag bit this build does not
+  know is refused like an unknown version: the flag may change what the
+  offsets mean (bit 0 declares an offset gap left by a repair).
+* **Indexes and recovery checkpoints.** Both are derived data. An unknown or
+  damaged index is rebuilt from its segment. An unknown or damaged
+  checkpoint is removed, and the active segment is scanned in full.
+* **Repair intent.** Any `REPAIR` file makes recovery refuse its partition
+  without touching a file. `rivet-admin repair --apply` refuses an intent of
+  an unknown version with `unsupported_format` instead of guessing at its
+  steps; finish it with the release that wrote it.
+* **Backups.** `backup --verify` and `restore` refuse a manifest of another
+  version with `unsupported_format`. A backup of another data directory
+  format is reported as an error finding and is not restored.
 * **Metadata-log entries.** An unknown entry type stops startup with
   `unsupported_format`: skipping it could lose a topic deletion or a
   committed position.

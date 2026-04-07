@@ -10,6 +10,33 @@ They are neither its capacity nor anything like production hardware. Their
 main use is as a baseline to compare later commits against, measured the
 same way.
 
+**Which code was measured.** `5e9cc80` is a commit of Noureddine Mermoune's branch
+from before that branch was rebased onto `main`; it is not in `main`'s
+history. Its tree is `main` at `45ebe63` plus Noureddine Mermoune's 11 commits up to
+then, which reached `main` rebased as `05aea32` to `aae4d3b`. It lacks
+everything that reached `main` in the same integration:
+
+* partition repair;
+* online-backup capture;
+* recovery checkpoints (ADR 0007);
+* the SDK's TLS and idempotent producer;
+* DescribeGroup and AlterTopicConfig;
+* `rivetctl`.
+
+`rivet-bench` publishes in plaintext, without idempotence or compression, so
+of these only the recovery checkpoints change what it exercises, in two
+ways:
+
+* **Recovery time.** On current `main`, a clean stop writes a checkpoint for
+  each active segment, and the next start scans the active segment only
+  from its last checkpointed index entry. At `5e9cc80` it scanned the whole
+  active segment. The recovery table below therefore describes the older
+  code and needs re-measuring.
+* **Publish throughput.** On current `main`, every 8 MiB appended to a
+  partition (`storage.recovery_checkpoint_bytes`) costs a checkpoint write
+  with two `fsync`s, at maintenance time. That cost is not in the figures
+  below.
+
 ## Machine and build
 
 | | |

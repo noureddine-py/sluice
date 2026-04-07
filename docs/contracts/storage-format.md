@@ -100,6 +100,7 @@ applicable limit before it is used.
     00000000000000000000.log     segment, base offset 0
     00000000000000000000.idx     derived index for that segment (sealed only)
     00000000000000052311.log     next segment, base offset 52311 (active)
+    00000000000000052311.ckp     recovery checkpoint for the active segment
 ```
 
 `<topic-id>` is a decimal integer assigned by the catalog; topic names never
