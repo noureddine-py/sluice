@@ -8,6 +8,7 @@ rivet_add_gtest(rivet_server_test
     server/daemon_security_test.cpp
     server/dispatcher_test.cpp
     server/limits_test.cpp
+    server/quota_policy_test.cpp
     server/quotas_test.cpp
     server/security_test.cpp
     server/server_test.cpp
