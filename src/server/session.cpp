@@ -437,21 +437,7 @@ asio::awaitable<void> Session::run_request([[maybe_unused]] std::shared_ptr<Sess
     // exception: with Asio's default, the first co_await after a cancellation
     // throws, which would turn an ordinary close into an internal error.
     co_await asio::this_coro::throw_if_cancelled(false);
-    if (header.type == MessageType::publish) {
-        // Over its quota, a principal's publish waits here, holding its
-        // in-flight slot, or fails at once if the wait would be too long.
-        Result<std::chrono::nanoseconds> delay =
-            env_.quotas.admit_publish(principal_.name, payload.size());
-        if (!delay.ok()) {
-            respond(header, error_payload(delay.error()));
-            co_return;
-        }
-        if (*delay > std::chrono::nanoseconds::zero()) {
-            asio::steady_timer wait(executor_, *delay);
-            asio::error_code ignored;
-            co_await wait.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
-        }
-    }
+    // Quotas are applied by the dispatcher, after authorization.
     const RequestContext context{.principal = principal_,
                                  .client_max_payload = client_max_payload_};
     Bytes response = co_await env_.dispatcher.execute(request, payload, context);

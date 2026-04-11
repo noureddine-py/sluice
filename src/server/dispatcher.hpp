@@ -7,8 +7,12 @@
 // its own coroutine (execute()). Hello and Authenticate are session state and
 // never reach the dispatcher.
 //
+// Quotas are applied here, after authorization, so a request is charged
+// only for what its principal may do (quotas.hpp).
+//
 // Thread-safety: one Dispatcher serves every session; it holds no mutable
-// state of its own. execute() may run concurrently on many strands.
+// state of its own (the quota manager guards its own). execute() may run
+// concurrently on many strands.
 
 #include <cstdint>
 #include <string_view>
@@ -29,6 +33,7 @@
 #include "protocol/status_messages.hpp"
 #include "protocol/topic_messages.hpp"
 #include "server/access_control.hpp"
+#include "server/quotas.hpp"
 #include "server/server_config.hpp"
 
 namespace rivet::server {
@@ -63,7 +68,8 @@ inline constexpr std::uint32_t kFetchResponseOverhead = 4 + 8 + 8 + 4;
 
 class Dispatcher {
   public:
-    Dispatcher(broker::Broker& broker, const ServerConfig& config, const Authorizer& authorizer);
+    Dispatcher(broker::Broker& broker, const ServerConfig& config, const Authorizer& authorizer,
+               QuotaManager& quotas);
 
     // Whether `type` is a request the dispatcher runs. Hello and Authenticate
     // are handled by the session; Goodbye is never a request.
@@ -98,6 +104,12 @@ class Dispatcher {
     template <typename Message>
     [[nodiscard]] asio::awaitable<Bytes> run(Message& request, Bytes& payload,
                                              const RequestContext& context);
+    // Publish and Fetch admission; an error is the request's answer.
+    [[nodiscard]] asio::awaitable<Status> admit(const protocol::PublishRequest& r,
+                                                const Bytes& payload,
+                                                const RequestContext& context);
+    [[nodiscard]] asio::awaitable<Status> admit(protocol::FetchRequest& r,
+                                                const RequestContext& context);
 
     asio::awaitable<Result<protocol::TopicDescription>> handle(protocol::CreateTopicRequest& r,
                                                                Bytes& payload,
@@ -148,6 +160,7 @@ class Dispatcher {
     broker::Broker& broker_;
     const ServerConfig& config_;
     const Authorizer& authorizer_;
+    QuotaManager& quotas_;
     MonoTime started_;
 };
 

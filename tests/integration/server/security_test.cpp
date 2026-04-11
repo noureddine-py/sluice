@@ -12,7 +12,9 @@
 #include "protocol/group_messages.hpp"
 #include "protocol/producer_messages.hpp"
 #include "protocol/status_messages.hpp"
+#include "record/batch_format.hpp"
 #include "security/token.hpp"
+#include "server/quota_policy.hpp"
 #include "support/batches.hpp"
 
 namespace rivet::test {
@@ -268,6 +270,121 @@ TEST_F(SecurityTest, AnOverQuotaPublishWaitsThenIsThrottled) {
         client->fetch({.topic = "metered", .partition = 0, .offset = 0, .max_bytes = 1U << 20U});
     ASSERT_TRUE(fetched.ok());
     EXPECT_EQ(fetched->high_watermark, 2U) << "the throttled publish was not applied";
+}
+
+server::QuotaPolicy quota_policy(std::string_view text) {
+    Result<server::QuotaPolicy> policy = server::QuotaPolicy::parse(text);
+    EXPECT_TRUE(policy.ok()) << policy.error().to_string();
+    return policy.ok() ? std::move(policy).value() : server::QuotaPolicy{};
+}
+
+TEST_F(SecurityTest, ATopicQuotaHoldsEveryPrincipalAndSparesOtherTopics) {
+    server::ServerConfig config = test_config();
+    config.quotas.policy = quota_policy("topic metered publish 100KiB\n");
+    config.quotas.max_publish_delay = 600ms;
+    start_server(config);
+    create_topic("metered");
+    create_topic("free");
+    std::unique_ptr<TestClient> first = open_session();
+    std::unique_ptr<TestClient> second = open_session();
+    ASSERT_TRUE(first && second);
+    const auto publish = [](TestClient& client, const std::string& topic, std::size_t bytes) {
+        const Bytes batch = make_batch(0, {std::string(bytes, 'q')});
+        const auto started = std::chrono::steady_clock::now();
+        const auto ack =
+            client.call(protocol::PublishRequest{.topic = topic, .partition = 0, .batch = batch});
+        return std::pair{ack.code(), std::chrono::steady_clock::now() - started};
+    };
+    EXPECT_EQ(publish(*first, "metered", 90U << 10U).first, ErrorCode::ok);
+    // Another connection shares the topic's bucket: about 0.8 s short, beyond
+    // the 600 ms bound even after a slow acknowledgement refilled some.
+    const auto [refused, refused_took] = publish(*second, "metered", 99U << 10U);
+    EXPECT_EQ(refused, ErrorCode::throttled);
+    EXPECT_LT(refused_took, 300ms);
+    // Other topics are not limited.
+    const auto [free, free_took] = publish(*second, "free", 1U << 20U);
+    EXPECT_EQ(free, ErrorCode::ok);
+    EXPECT_LT(free_took, 2s);
+    EXPECT_EQ(server_->quota_stats().publishes_throttled_by_topic, 1U);
+}
+
+TEST_F(SecurityTest, APublishThePrincipalMayNotMakeSpendsNoQuota) {
+    server::ServerConfig config = test_config();
+    config.quotas.policy = quota_policy("topic orders publish 100KiB\n");
+    config.quotas.max_publish_delay = 0ms;  // anything over the bucket is refused
+    start_secure_server(config);
+    {
+        std::unique_ptr<TestClient> admin = session_as("admin");
+        ASSERT_TRUE(admin);
+        ASSERT_TRUE(admin
+                        ->call(protocol::CreateTopicRequest{
+                            .name = "orders", .partitions = 1, .config = {}})
+                        .ok());
+    }
+    // Quotas are charged after authorization: denied publishes, however
+    // many, leave the topic's bucket alone.
+    std::unique_ptr<TestClient> intruder = session_as("nobody");
+    ASSERT_TRUE(intruder);
+    const Bytes big = make_batch(0, {std::string(90U << 10U, 'x')});
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_EQ(
+            intruder
+                ->call(protocol::PublishRequest{.topic = "orders", .partition = 0, .batch = big})
+                .code(),
+            ErrorCode::permission_denied);
+    }
+    std::unique_ptr<TestClient> producer = session_as("producer");
+    ASSERT_TRUE(producer);
+    const auto ack =
+        producer->call(protocol::PublishRequest{.topic = "orders", .partition = 0, .batch = big});
+    EXPECT_TRUE(ack.ok()) << ack.error().to_string();
+    EXPECT_EQ(server_->quota_stats().publishes_throttled_by_topic, 0U);
+}
+
+TEST_F(SecurityTest, AFetchQuotaSlowsAConsumerWithoutFailingIt) {
+    server::ServerConfig config = test_config();
+    // 64 KiB bucket refilled at 256 KiB/s: after the first batch, each
+    // 64 KiB batch waits about 250 ms for its tokens.
+    config.quotas.policy = quota_policy("topic metered fetch 256KiB burst 64KiB\n");
+    config.quotas.max_fetch_delay = 1s;
+    start_server(config);
+    create_topic("metered");
+    std::unique_ptr<TestClient> client = open_session();
+    ASSERT_TRUE(client);
+    constexpr std::uint64_t kBatches = 8;
+    for (std::uint64_t i = 0; i < kBatches; ++i) {
+        const Bytes batch = make_batch(0, {std::string(64U << 10U, static_cast<char>('a' + i))});
+        ASSERT_TRUE(
+            client
+                ->call(protocol::PublishRequest{.topic = "metered", .partition = 0, .batch = batch})
+                .ok());
+    }
+    const auto started = std::chrono::steady_clock::now();
+    std::uint64_t offset = 0;
+    int fetches = 0;
+    while (offset < kBatches) {
+        const auto fetched = client->fetch(
+            {.topic = "metered", .partition = 0, .offset = offset, .max_bytes = 4U << 20U});
+        ASSERT_TRUE(fetched.ok()) << fetched.error().to_string();
+        ++fetches;
+        ByteSpan rest(fetched->batches);
+        ASSERT_FALSE(rest.empty()) << "a fetch always returns its first batch";
+        while (!rest.empty()) {
+            const auto header =
+                record::decode_batch_header(rest, 8U << 20U, ErrorCode::protocol_error);
+            ASSERT_TRUE(header.ok()) << header.error().to_string();
+            offset = header->next_offset();
+            rest = rest.subspan(header->batch_length);
+        }
+    }
+    const auto took = std::chrono::steady_clock::now() - started;
+    // Without the quota one fetch takes everything at once. With it, seven
+    // of the eight batches wait for about 64 KiB of tokens each.
+    EXPECT_GE(fetches, 7);
+    EXPECT_GE(took, 1200ms);
+    const server::QuotaStats stats = server_->quota_stats();
+    EXPECT_GE(stats.fetches_delayed, 6U);
+    EXPECT_GE(stats.fetches_cut, 7U);
 }
 
 TEST_F(SecurityTest, APrincipalIsLimitedInConnections) {

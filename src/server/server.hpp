@@ -91,6 +91,9 @@ class Server {
     // The port bound, which is the configured one unless that was 0.
     [[nodiscard]] std::uint16_t port() const noexcept { return port_; }
     [[nodiscard]] ServerStats stats() const noexcept;
+    [[nodiscard]] QuotaStats quota_stats() const;
+    // Installs a new quota policy for every session at once (quotas.hpp).
+    void replace_quota_policy(QuotaPolicy policy);
 
   private:
     enum class State : std::uint8_t { created, running, stopped };
@@ -112,8 +115,8 @@ class Server {
     asio::strand<asio::io_context::executor_type> accept_strand_;
     asio::ip::tcp::acceptor acceptor_;   // used on accept_strand_
     asio::steady_timer accept_backoff_;  // used on accept_strand_
-    Dispatcher dispatcher_;
     QuotaManager quotas_;
+    Dispatcher dispatcher_;
     ServerCounters counters_;
     SessionEnvironment environment_;
     std::uint16_t port_ = 0;

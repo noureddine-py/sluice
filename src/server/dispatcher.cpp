@@ -7,8 +7,14 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <asio/redirect_error.hpp>
+#include <asio/steady_timer.hpp>
+#include <asio/this_coro.hpp>
+#include <asio/use_awaitable.hpp>
 
 #include "base/assert.hpp"
 #include "base/try.hpp"
@@ -195,8 +201,12 @@ Bytes error_payload(const Error& error) {
 }
 
 Dispatcher::Dispatcher(broker::Broker& broker, const ServerConfig& config,
-                       const Authorizer& authorizer)
-    : broker_(broker), config_(config), authorizer_(authorizer), started_(SteadyClock::now()) {}
+                       const Authorizer& authorizer, QuotaManager& quotas)
+    : broker_(broker),
+      config_(config),
+      authorizer_(authorizer),
+      quotas_(quotas),
+      started_(SteadyClock::now()) {}
 
 bool Dispatcher::serves(MessageType type) noexcept {
     switch (type) {
@@ -286,6 +296,15 @@ asio::awaitable<Bytes> Dispatcher::run(Message& request, Bytes& payload,
             co_return error_payload(denied(context.principal, p));
         }
     }
+    if constexpr (std::is_same_v<Message, protocol::PublishRequest>) {
+        if (Status admitted = co_await admit(request, payload, context); !admitted.ok()) {
+            co_return error_payload(admitted.error());
+        }
+    } else if constexpr (std::is_same_v<Message, protocol::FetchRequest>) {
+        if (Status admitted = co_await admit(request, context); !admitted.ok()) {
+            co_return error_payload(admitted.error());
+        }
+    }
     auto response = co_await handle(request, payload, context);
     if (!response.ok()) {
         co_return error_payload(for_client(std::move(response).error(), Message::kType));
@@ -298,7 +317,59 @@ asio::awaitable<Bytes> Dispatcher::run(Message& request, Bytes& payload,
         co_return error_payload(
             Error(ErrorCode::internal, "the server produced an invalid response"));
     }
-    co_return ok_payload(*response);
+    Bytes answer = ok_payload(*response);
+    if constexpr (std::is_same_v<Message, protocol::FetchRequest>) {
+        quotas_.charge_fetch(context.principal.name, request.topic, answer.size());
+    }
+    co_return answer;
+}
+
+namespace {
+
+// Holds a request for its quota. False if the wait was cancelled: the
+// session is closing, and the request must not run unanswered.
+asio::awaitable<bool> hold(std::chrono::nanoseconds delay) {
+    if (delay <= std::chrono::nanoseconds::zero()) {
+        co_return true;
+    }
+    asio::steady_timer timer(co_await asio::this_coro::executor, delay);
+    asio::error_code ec;
+    co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+    co_return !ec;
+}
+
+Error closed_while_waiting() {
+    return Error(ErrorCode::cancelled,
+                 "the connection closed while the request waited for its "
+                 "quota; it was not run");
+}
+
+}  // namespace
+
+asio::awaitable<Status> Dispatcher::admit(const protocol::PublishRequest& r, const Bytes& payload,
+                                          const RequestContext& context) {
+    // Over a quota, a publish waits here, holding its in-flight slot, or
+    // fails at once if the wait would be too long.
+    RIVET_ASSIGN_OR_CO_RETURN(
+        const std::chrono::nanoseconds delay,
+        quotas_.admit_publish(context.principal.name, r.topic, payload.size()));
+    if (!co_await hold(delay)) {
+        co_return closed_while_waiting();
+    }
+    co_return Status{};
+}
+
+asio::awaitable<Status> Dispatcher::admit(protocol::FetchRequest& r,
+                                          const RequestContext& context) {
+    const FetchAdmission admission =
+        quotas_.admit_fetch(context.principal.name, r.topic, r.max_bytes);
+    if (!co_await hold(admission.delay)) {
+        co_return closed_while_waiting();
+    }
+    if (admission.max_bytes) {
+        r.max_bytes = *admission.max_bytes;
+    }
+    co_return Status{};
 }
 
 asio::awaitable<Result<protocol::TopicDescription>> Dispatcher::handle(

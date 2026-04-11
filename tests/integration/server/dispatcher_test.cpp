@@ -40,6 +40,7 @@ class DispatcherTest : public ::testing::Test {
     test::TempDir tmp_;
     ServerConfig config_;
     DenyDelete authorizer_;
+    QuotaManager quotas_{config_.quotas, system_clock()};
     std::unique_ptr<broker::Broker> broker_;
     std::unique_ptr<Dispatcher> dispatcher_;
 
@@ -54,7 +55,7 @@ class DispatcherTest : public ::testing::Test {
         ASSERT_TRUE(b.ok()) << b.error().to_string();
         broker_ = std::move(b).value();
         broker_->start();
-        dispatcher_ = std::make_unique<Dispatcher>(*broker_, config_, authorizer_);
+        dispatcher_ = std::make_unique<Dispatcher>(*broker_, config_, authorizer_, quotas_);
     }
 
     void TearDown() override {

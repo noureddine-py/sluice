@@ -59,8 +59,8 @@ Server::Server(Passkey, const ServerConfig& config, broker::Broker& broker, Serv
       accept_strand_(asio::make_strand(io_)),
       acceptor_(accept_strand_),
       accept_backoff_(accept_strand_),
-      dispatcher_(broker, config_, authorizer_),
       quotas_(config_.quotas, system_clock()),
+      dispatcher_(broker, config_, authorizer_, quotas_),
       environment_{.config = config_,
                    .dispatcher = dispatcher_,
                    .authenticator = authenticator_,
@@ -325,6 +325,14 @@ ServerStats Server::stats() const noexcept {
         .peak_session_outbound_bytes = load(counters_.peak_session_outbound_bytes),
         .peak_session_inbound_bytes = load(counters_.peak_session_inbound_bytes),
     };
+}
+
+QuotaStats Server::quota_stats() const {
+    return quotas_.stats();
+}
+
+void Server::replace_quota_policy(QuotaPolicy policy) {
+    quotas_.replace_policy(std::move(policy));
 }
 
 }  // namespace rivet::server
