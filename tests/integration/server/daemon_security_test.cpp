@@ -12,8 +12,11 @@
 #include "integration/support/test_certs.hpp"
 #include "integration/support/test_client.hpp"
 #include "protocol/auth_messages.hpp"
+#include "protocol/partition_messages.hpp"
 #include "protocol/status_messages.hpp"
+#include "protocol/topic_messages.hpp"
 #include "security/token.hpp"
+#include "support/batches.hpp"
 #include "support/temp_dir.hpp"
 
 namespace rivet::test {
@@ -118,5 +121,73 @@ TEST(DaemonSecurity, ServesAuthenticatedTlsClientsAndReloadsItsFiles) {
     (*d)->stop();
 }
 
+TEST(DaemonQuotas, LoadsThePolicyFileAndReloadsItInPlace) {
+    TempDir dir;
+    const auto policy = dir / "quotas.conf";
+    write_file(policy, "# no rules yet\n");
+    auto s = settings(
+        dir, "[quotas]\npolicy_file = \"" + policy.string() + "\"\nmax_publish_delay = 0\n");
+    ASSERT_TRUE(s.ok()) << s.error().to_string();
+    auto d = daemon::Daemon::start(*s);
+    ASSERT_TRUE(d.ok()) << d.error().to_string();
+    auto client = TestClient::connect((*d)->port());
+    ASSERT_TRUE(client.ok()) << client.error().to_string();
+    ASSERT_TRUE((*client)->hello().ok());
+    ASSERT_TRUE(
+        (*client)
+            ->call(protocol::CreateTopicRequest{.name = "metered", .partitions = 1, .config = {}})
+            .ok());
+    const Bytes batch = make_batch(0, {std::string(90U << 10U, 'm')});
+    const auto publish = [&] {
+        return (*client)
+            ->call(protocol::PublishRequest{.topic = "metered", .partition = 0, .batch = batch})
+            .code();
+    };
+    EXPECT_EQ(publish(), ErrorCode::ok);
+    EXPECT_EQ(publish(), ErrorCode::ok) << "no rule: no limit";
+
+    // A rule takes effect for the open connection once reloaded.
+    write_file(policy, "topic metered publish 100KiB\n");
+    ASSERT_TRUE((*d)->reload_quota_policy().ok());
+    EXPECT_EQ(publish(), ErrorCode::ok);
+    EXPECT_EQ(publish(), ErrorCode::throttled) << "10 KiB left and no delay allowed";
+
+    // A broken file is refused, and the policy in force stays in force.
+    write_file(policy, "topic metered publish nothing\n");
+    const Status broken = (*d)->reload_quota_policy();
+    EXPECT_EQ(broken.code(), ErrorCode::invalid_argument);
+    EXPECT_NE(broken.error().message().find("line 1"), std::string::npos)
+        << broken.error().to_string();
+    EXPECT_EQ(publish(), ErrorCode::throttled);
+
+    const std::string metrics = (*d)->metrics().render_prometheus();
+    EXPECT_NE(metrics.find("rivet_quota_throttled_total{quota=\"topic\"} 2\n"), std::string::npos)
+        << metrics;
+    EXPECT_NE(metrics.find("rivet_quota_policy_rules 1\n"), std::string::npos);
+    (*d)->stop();
+}
+
+TEST(DaemonQuotas, AnUnusablePolicyFileStopsStartup) {
+    TempDir dir;
+    const auto policy = dir / "quotas.conf";
+    auto missing = settings(dir, "[quotas]\npolicy_file = \"" + policy.string() + "\"\n");
+    ASSERT_TRUE(missing.ok());
+    const auto not_started = daemon::Daemon::start(*missing);
+    ASSERT_FALSE(not_started.ok());
+    EXPECT_NE(not_started.error().message().find("quota policy file"), std::string::npos)
+        << not_started.error().to_string();
+
+    write_file(policy, "topic orders publish 1KiB\ntopic orders publish 2KiB\n");
+    const auto refused = daemon::Daemon::start(*missing);
+    ASSERT_FALSE(refused.ok());
+    EXPECT_EQ(refused.code(), ErrorCode::invalid_argument);
+    EXPECT_NE(refused.error().message().find("line 2"), std::string::npos)
+        << refused.error().to_string();
+    // The failed starts released the data directory.
+    write_file(policy, "topic orders publish 1KiB\n");
+    auto started = daemon::Daemon::start(*missing);
+    ASSERT_TRUE(started.ok()) << started.error().to_string();
+    (*started)->stop();
+}
 }  // namespace
 }  // namespace rivet::test

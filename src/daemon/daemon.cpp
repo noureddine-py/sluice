@@ -78,7 +78,11 @@ server::ServerConfig server_config_from(const config::DaemonSettings& s) {
         .publish_bytes_per_second = s.publish_bytes_per_second,
         .publish_burst_bytes = s.publish_burst_bytes,
         .max_publish_delay = s.max_publish_delay,
+        .fetch_bytes_per_second = s.fetch_bytes_per_second,
+        .fetch_burst_bytes = s.fetch_burst_bytes,
+        .max_fetch_delay = s.max_fetch_delay,
         .max_connections_per_principal = s.max_connections_per_principal,
+        .policy = {},  // loaded from quotas.policy_file at start
     };
     return c;
 }
@@ -137,9 +141,14 @@ void Daemon::wait_for_reload() {
         if (ec) {
             return;  // cancelled by stop()
         }
+        // Independent: a mistake in one file keeps only that one as it was.
         if (Status reloaded = reload_security(); !reloaded.ok()) {
             obs::log_error("security_reload_failed", {{"error", reloaded.error().to_string()},
                                                       {"action", "kept the current files"}});
+        }
+        if (Status reloaded = reload_quota_policy(); !reloaded.ok()) {
+            obs::log_error("quota_policy_reload_failed", {{"error", reloaded.error().to_string()},
+                                                          {"action", "kept the current policy"}});
         }
         wait_for_reload();
     });
@@ -203,6 +212,24 @@ Status Daemon::reload_security() {
     return {};
 }
 
+Result<server::QuotaPolicy> Daemon::load_quota_policy() const {
+    if (settings_.quota_policy_file.empty()) {
+        return server::QuotaPolicy{};
+    }
+    return load_policy_file<server::QuotaPolicy>(settings_.quota_policy_file, "quota policy file");
+}
+
+Status Daemon::reload_quota_policy() {
+    if (settings_.quota_policy_file.empty() || !server_) {
+        return {};
+    }
+    RIVET_ASSIGN_OR_RETURN(server::QuotaPolicy policy, load_quota_policy());
+    const std::size_t rules = policy.rules();
+    server_->replace_quota_policy(std::move(policy));
+    obs::log_info("quota_policy_reloaded", {{"rules", rules}});
+    return {};
+}
+
 Result<std::unique_ptr<Daemon>> Daemon::start(const config::DaemonSettings& settings,
                                               const Clock& clock) {
     obs::LogLevel level = obs::LogLevel::info;
@@ -249,7 +276,12 @@ Status Daemon::start_components(const Clock& clock) {
     broker_->start();
 
     RIVET_TRY(start_security(clock));
-    RIVET_ASSIGN_OR_RETURN(server_, server::Server::create(server_config_from(settings_), *broker_,
+    server::ServerConfig server_config = server_config_from(settings_);
+    RIVET_ASSIGN_OR_RETURN(server_config.quotas.policy, load_quota_policy());
+    if (!settings_.quota_policy_file.empty()) {
+        obs::log_info("quota_policy_loaded", {{"rules", server_config.quotas.policy.rules()}});
+    }
+    RIVET_ASSIGN_OR_RETURN(server_, server::Server::create(server_config, *broker_,
                                                            {.authenticator = authenticator_.get(),
                                                             .authorizer = authorizer_.get(),
                                                             .tls = tls_.get()}));
@@ -276,6 +308,31 @@ Status Daemon::start_components(const Clock& clock) {
                 static_cast<double>(s.in_flight_requests));
         w.gauge("rivet_outbound_queued_bytes", "Response bytes queued across connections", {},
                 static_cast<double>(s.outbound_bytes));
+
+        const server::QuotaStats q = server_->quota_stats();
+        const auto seconds = [](std::chrono::nanoseconds d) {
+            return std::chrono::duration<double>(d).count();
+        };
+        w.counter("rivet_quota_delayed_total", "Requests held to stay within a quota",
+                  {{"request", "publish"}}, static_cast<double>(q.publishes_delayed));
+        w.counter("rivet_quota_delayed_total", "Requests held to stay within a quota",
+                  {{"request", "fetch"}}, static_cast<double>(q.fetches_delayed));
+        w.counter("rivet_quota_delay_seconds_total", "Time requests were held by quotas",
+                  {{"request", "publish"}}, seconds(q.publish_delay));
+        w.counter("rivet_quota_delay_seconds_total", "Time requests were held by quotas",
+                  {{"request", "fetch"}}, seconds(q.fetch_delay));
+        w.counter("rivet_quota_throttled_total",
+                  "Publishes refused with throttled, by the quota that refused them",
+                  {{"quota", "principal"}},
+                  static_cast<double>(q.publishes_throttled_by_principal));
+        w.counter("rivet_quota_throttled_total",
+                  "Publishes refused with throttled, by the quota that refused them",
+                  {{"quota", "topic"}}, static_cast<double>(q.publishes_throttled_by_topic));
+        w.counter("rivet_quota_fetch_budget_cut_total", "Fetches whose byte budget a quota reduced",
+                  {}, static_cast<double>(q.fetches_cut));
+        w.gauge("rivet_quota_policy_rules", "Rules in the quota policy in force", {},
+                static_cast<double>(q.policy_rules));
+        w.gauge("rivet_quota_buckets", "Quota buckets in use", {}, static_cast<double>(q.buckets));
     });
 
     admin_work_.emplace(asio::make_work_guard(admin_io_));

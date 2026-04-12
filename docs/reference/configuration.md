@@ -84,9 +84,13 @@ Sizes take `B`, `KiB`, `MiB`, `GiB`; durations take `ms`, `s`, `m`, `h`,
 
 | Option | Type | Default | Range | Description |
 | --- | --- | --- | --- | --- |
-| `publish_bytes_per_second` | size | `0` | 0 – 16GiB | Publish bytes per second per principal, across its connections; 0 is unlimited. A publish over the rate is delayed, or fails with throttled if the delay would exceed max_publish_delay. |
+| `publish_bytes_per_second` | size | `0` | 0 – 16GiB | Publish bytes per second per principal, across its connections, for principals the policy file does not name; 0 is unlimited. A publish over the rate is delayed, or fails with throttled if the delay would exceed max_publish_delay. |
 | `publish_burst_bytes` | size | `16MiB` | 64KiB – 16GiB | Bytes a principal may publish at once before the rate applies. |
 | `max_publish_delay` | duration | `1s` | 0ms – 1m | Longest a publish is delayed to respect the rate before failing instead. |
+| `fetch_bytes_per_second` | size | `0` | 0 – 16GiB | Fetch bytes per second per principal, across its connections, for principals the policy file does not name; 0 is unlimited. A fetch over the rate is never refused: it waits, at most max_fetch_delay, and returns less. |
+| `fetch_burst_bytes` | size | `16MiB` | 64KiB – 16GiB | Bytes a principal may fetch at once before the rate applies. |
+| `max_fetch_delay` | duration | `1s` | 0ms – 1m | Longest a fetch waits for its quotas. Keep it well below clients' request timeouts. |
+| `policy_file` | string | (none) |  | Per-topic publish and fetch rates and per-principal overrides, one rule per line (docs/operations/runbooks.md, "Throttled clients"); reread on SIGHUP. Applies with or without require_authentication. |
 | `max_connections_per_principal` | integer | `0` | 0 – 100000 | Connections one principal may hold at once; 0 is unlimited. In development mode every connection is 'anonymous', so this limits them all. |
 
 ## [log]

@@ -82,7 +82,11 @@ struct DaemonSettings {
     std::uint64_t publish_bytes_per_second = 0;  // 0 = unlimited
     std::uint64_t publish_burst_bytes = 0;
     std::chrono::milliseconds max_publish_delay{};
+    std::uint64_t fetch_bytes_per_second = 0;  // 0 = unlimited
+    std::uint64_t fetch_burst_bytes = 0;
+    std::chrono::milliseconds max_fetch_delay{};
     std::uint64_t max_connections_per_principal = 0;  // 0 = unlimited
+    std::string quota_policy_file;
 
     // [log]
     std::string log_level;

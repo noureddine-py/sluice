@@ -170,14 +170,29 @@ const std::array kOptions = {
     // ---- quotas
     Option{"quotas.publish_bytes_per_second", Kind::size, &DaemonSettings::publish_bytes_per_second,
            "0", 0, 16 * GiB, "",
-           "Publish bytes per second per principal, across its connections; 0 is unlimited. A "
-           "publish over the rate is delayed, or fails with throttled if the delay would exceed "
-           "max_publish_delay."},
+           "Publish bytes per second per principal, across its connections, for principals the "
+           "policy file does not name; 0 is unlimited. A publish over the rate is delayed, or "
+           "fails with throttled if the delay would exceed max_publish_delay."},
     Option{"quotas.publish_burst_bytes", Kind::size, &DaemonSettings::publish_burst_bytes, "16MiB",
            64 * KiB, 16 * GiB, "",
            "Bytes a principal may publish at once before the rate applies."},
     Option{"quotas.max_publish_delay", Kind::duration, &DaemonSettings::max_publish_delay, "1s", 0,
            60'000, "", "Longest a publish is delayed to respect the rate before failing instead."},
+    Option{"quotas.fetch_bytes_per_second", Kind::size, &DaemonSettings::fetch_bytes_per_second,
+           "0", 0, 16 * GiB, "",
+           "Fetch bytes per second per principal, across its connections, for principals the "
+           "policy file does not name; 0 is unlimited. A fetch over the rate is never refused: "
+           "it waits, at most max_fetch_delay, and returns less."},
+    Option{"quotas.fetch_burst_bytes", Kind::size, &DaemonSettings::fetch_burst_bytes, "16MiB",
+           64 * KiB, 16 * GiB, "", "Bytes a principal may fetch at once before the rate applies."},
+    Option{"quotas.max_fetch_delay", Kind::duration, &DaemonSettings::max_fetch_delay, "1s", 0,
+           60'000, "",
+           "Longest a fetch waits for its quotas. Keep it well below clients' request timeouts."},
+    Option{"quotas.policy_file", Kind::string, &DaemonSettings::quota_policy_file, "", 0, 0, "",
+           "Per-topic publish and fetch rates and per-principal overrides, one rule per line "
+           "(docs/operations/runbooks.md, \"Throttled clients\"); reread on SIGHUP. Applies with "
+           "or without require_authentication.",
+           true},
     Option{"quotas.max_connections_per_principal", Kind::integer,
            &DaemonSettings::max_connections_per_principal, "0", 0, 100'000, "",
            "Connections one principal may hold at once; 0 is unlimited. In development mode "

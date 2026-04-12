@@ -64,6 +64,10 @@ class Daemon {
     // Rereads the credentials and ACL files and swaps them in; on any error
     // keeps the current ones. Runs on SIGHUP. A no-op without authentication.
     [[nodiscard]] Status reload_security();
+    // Rereads quotas.policy_file and installs it for every session; on any
+    // error keeps the current policy. Runs on SIGHUP, independently of
+    // reload_security(). A no-op without a policy file.
+    [[nodiscard]] Status reload_quota_policy();
 
     [[nodiscard]] broker::Broker& broker() noexcept { return *broker_; }
     [[nodiscard]] obs::MetricsRegistry& metrics() noexcept { return metrics_; }
@@ -77,6 +81,7 @@ class Daemon {
   private:
     [[nodiscard]] Status start_components(const Clock& clock);
     [[nodiscard]] Status start_security(const Clock& clock);
+    [[nodiscard]] Result<server::QuotaPolicy> load_quota_policy() const;
     void wait_for_reload();
 
     config::DaemonSettings settings_;
@@ -89,8 +94,8 @@ class Daemon {
     asio::signal_set signals_;
     std::promise<int> signal_received_;
     std::future<int> signal_future_;
-    // SIGHUP reloads the credentials and ACL files; installed with signals_
-    // so that it never terminates the process.
+    // SIGHUP reloads the credentials, ACL and quota policy files; installed
+    // with signals_ so that it never terminates the process.
     asio::signal_set reload_signals_;
     std::optional<asio::executor_work_guard<asio::io_context::executor_type>> admin_work_;
     std::thread admin_thread_;
