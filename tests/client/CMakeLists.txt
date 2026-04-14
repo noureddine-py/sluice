@@ -20,8 +20,11 @@ rivet_add_gtest(rivet_client_test
     ../integration/support/test_client.cpp
   LIBS rivet_client rivet_server rivet_test_support)
 
-# rivet_client_unit_test: SDK internals that need no server.
+# rivet_client_unit_test: SDK internals that need no server (the connect
+# deadline cases use loopback ports with nothing behind them).
 rivet_add_gtest(rivet_client_unit_test
   LABEL unit
-  SOURCES client_unit_test.cpp
+  SOURCES
+    client_unit_test.cpp
+    connect_deadline_test.cpp
   LIBS rivet_client rivet_test_support)

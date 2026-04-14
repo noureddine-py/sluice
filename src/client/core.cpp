@@ -45,6 +45,12 @@ bool is_fatal(ErrorCode code) noexcept {
            && code != ErrorCode::connection_lost;
 }
 
+// What an aborted connection attempt fails with. The caller reports it as a
+// timeout or as the client closing, whichever aborted it.
+Error attempt_aborted() {
+    return Error(ErrorCode::cancelled, "the connection attempt was aborted");
+}
+
 // A certificate the client does not accept is a definite answer, and so is
 // a peer that does not speak TLS; neither is retried. Anything else (the
 // connection dropped mid-handshake) may be transient.
@@ -107,8 +113,8 @@ struct Core::Op {
 };
 
 struct Core::Connection {
-    Connection(asio::io_context& io, asio::ssl::context* tls_context)
-        : socket(io), resolver(io), timer(io), read_buffer(kReadChunk) {
+    Connection(asio::io_context& io, asio::ssl::context* tls_context, std::uint32_t number)
+        : socket(io), resolver(io), timer(io), stall(io), read_buffer(kReadChunk), attempt(number) {
         if (tls_context != nullptr) {
             tls = std::make_unique<asio::ssl::stream<asio::ip::tcp::socket>>(io, *tls_context);
         }
@@ -138,6 +144,7 @@ struct Core::Connection {
     std::unique_ptr<asio::ssl::stream<asio::ip::tcp::socket>> tls;
     asio::ip::tcp::resolver resolver;
     asio::steady_timer timer;  // bounds the handshake
+    asio::steady_timer stall;  // the step hook's wait
     protocol::FrameDecoder decoder{protocol::kHandshakePayloadLimit};
     Bytes read_buffer;
     ByteSpan pending{};  // received and not yet decoded; aliases read_buffer
@@ -147,10 +154,12 @@ struct Core::Connection {
     std::map<std::uint64_t, std::uint64_t> in_flight;
     std::uint32_t peer_max_payload = protocol::kHandshakePayloadLimit;
     std::uint32_t max_in_flight = 1;
-    const char* step = "resolving the server address";  // for timeout messages
-    bool open = false;                                  // handshake complete, not torn down
+    const std::uint32_t attempt;  // numbers the attempts of one core, from 1
+    ConnectStep step = ConnectStep::resolving;
+    bool open = false;  // handshake complete, not torn down
     bool dead = false;
     bool writing = false;
+    bool aborted = false;  // the handshake was ended from outside
     bool handshake_expired = false;
     std::optional<Error> cause;  // why it was torn down
 };
@@ -168,6 +177,22 @@ Error malformed_response(Retry retry, const Error& error) {
     return make_error(ErrorCode::outcome_unknown,
                       "the server answered but its response could not be decoded: {}",
                       error.message());
+}
+
+std::string_view describe(ConnectStep step) noexcept {
+    switch (step) {
+        case ConnectStep::resolving:
+            return "resolving the server address";
+        case ConnectStep::connecting:
+            return "connecting";
+        case ConnectStep::tls_handshake:
+            return "performing the TLS handshake";
+        case ConnectStep::hello:
+            return "waiting for the Hello response";
+        case ConnectStep::authenticating:
+            return "authenticating";
+    }
+    return "connecting";
 }
 
 Status Core::validate(const ClientOptions& options) {
@@ -213,9 +238,10 @@ Status Core::validate(const ClientOptions& options) {
     return {};
 }
 
-Core::Core(ClientOptions options)
+Core::Core(ClientOptions options, ConnectStepHook step_hook)
     : options_(std::move(options)),
       backoff_(options_.reconnect_backoff_initial, options_.reconnect_backoff_max),
+      step_hook_(std::move(step_hook)),
       work_(asio::make_work_guard(io_)),
       backoff_timer_(io_),
       rng_(std::random_device{}()) {
@@ -692,12 +718,20 @@ void Core::on_connected(const std::shared_ptr<Connection>& conn) {
     pump();
 }
 
+// How connect() reports the deadline cutting an attempt off depends on what
+// the attempt had found out. One that had not reached the server yet
+// (resolving the address or waiting for the TCP connection) found out
+// nothing, so after earlier attempts failed, the latest of their failures is
+// still the answer: unavailable, with its message. A cut-off of the first
+// attempt has nothing else to report, and one after the attempt reached the
+// server means the server is not answering: both are timed_out.
 asio::awaitable<void> Core::initial_connect(Deadline deadline, std::function<void(Status)> done) {
     connecting_ = true;
     Status result;
     std::uint32_t failures = 0;
+    std::optional<Error> latest;  // the latest failure of an attempt that ran its course
     for (;;) {
-        auto conn = std::make_shared<Connection>(io_, tls_context_.get());
+        auto conn = std::make_shared<Connection>(io_, tls_context_.get(), ++attempts_);
         attempt_ = conn;
         Status attempt = co_await handshake(conn, deadline);
         attempt_.reset();
@@ -710,12 +744,20 @@ asio::awaitable<void> Core::initial_connect(Deadline deadline, std::function<voi
             break;
         }
         stat_connect_failures_.fetch_add(1, std::memory_order_relaxed);
+        if (attempt.code() == ErrorCode::timed_out && latest && !reached_server(conn->step)) {
+            result = make_error(ErrorCode::unavailable,
+                                "{} ({} attempts within {} ms; the last was cut off while {})",
+                                latest->message(), failures + 1, options_.connect_timeout.count(),
+                                describe(conn->step));
+            break;
+        }
         last_error_ = attempt.error();
         if (is_fatal(attempt.code()) || attempt.code() == ErrorCode::timed_out) {
             result = std::move(attempt);
             break;
         }
         ++failures;
+        latest = attempt.error();
         const std::chrono::milliseconds delay = backoff_.next(failures, rng_);
         if (deadline.remaining() <= delay) {
             result =
@@ -749,7 +791,7 @@ asio::awaitable<void> Core::maintain_connection() {
         // Reset when the connection answers a request, so a server that
         // accepts and drops connections still meets a growing backoff.
         ++failures_;
-        auto conn = std::make_shared<Connection>(io_, tls_context_.get());
+        auto conn = std::make_shared<Connection>(io_, tls_context_.get(), ++attempts_);
         attempt_ = conn;
         Status attempt = co_await handshake(conn, Deadline::after(options_.connect_timeout));
         attempt_.reset();
@@ -775,27 +817,56 @@ asio::awaitable<void> Core::maintain_connection() {
     connecting_ = false;
 }
 
+void Core::abort_attempt(Connection& conn) {
+    conn.aborted = true;
+    conn.resolver.cancel();
+    conn.stall.cancel();
+    asio::error_code ignored;
+    conn.tcp().close(ignored);
+}
+
 asio::awaitable<Status> Core::handshake(std::shared_ptr<Connection> conn, Deadline deadline) {
-    // When the deadline passes, closing the socket fails whichever step is
-    // pending; the flag lets the failure be reported as a timeout.
+    // When the deadline passes, aborting fails whichever step is pending;
+    // the flag lets the failure be reported as a timeout.
     if (!deadline.is_never()) {
         conn->timer.expires_at(deadline.time_point());
         conn->timer.async_wait([conn](const asio::error_code& ec) {
             if (!ec) {
                 conn->handshake_expired = true;
-                conn->resolver.cancel();
-                asio::error_code ignored;
-                conn->tcp().close(ignored);
+                abort_attempt(*conn);
             }
         });
     }
     Status result = co_await establish(conn);
     conn->timer.cancel();
     if (!result.ok() && conn->handshake_expired) {
-        co_return make_error(ErrorCode::timed_out, "timed out {} ({}:{})", conn->step,
+        co_return make_error(ErrorCode::timed_out, "timed out {} ({}:{})", describe(conn->step),
                              options_.host, options_.port);
     }
     co_return result;
+}
+
+asio::awaitable<Status> Core::enter(std::shared_ptr<Connection> conn, ConnectStep step) {
+    // A resolve cannot be cancelled once it has finished, and a TCP connect
+    // reopens a closed socket, so an aborted attempt is stopped here rather
+    // than by the step it would start. The failure is reported against the
+    // step that was in progress when the attempt was aborted.
+    if (conn->aborted) {
+        co_return attempt_aborted();
+    }
+    conn->step = step;
+    if (step_hook_) {
+        const std::chrono::milliseconds wait = step_hook_(conn->attempt, step);
+        if (wait > std::chrono::milliseconds::zero()) {
+            conn->stall.expires_after(wait);
+            asio::error_code ignored;
+            co_await conn->stall.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+            if (conn->aborted) {
+                co_return attempt_aborted();
+            }
+        }
+    }
+    co_return Status{};
 }
 
 // GCC 13 at -O2 reports -Wmismatched-new-delete for this coroutine: after
@@ -810,6 +881,7 @@ asio::awaitable<Status> Core::handshake(std::shared_ptr<Connection> conn, Deadli
 asio::awaitable<Status> Core::establish(std::shared_ptr<Connection> conn) {
     const std::string where = std::format("{}:{}", options_.host, options_.port);
     asio::error_code ec;
+    RIVET_CO_TRY(co_await enter(conn, ConnectStep::resolving));
     const asio::ip::tcp::resolver::results_type endpoints =
         co_await conn->resolver.async_resolve(options_.host, std::to_string(options_.port),
                                               asio::redirect_error(asio::use_awaitable, ec));
@@ -817,7 +889,7 @@ asio::awaitable<Status> Core::establish(std::shared_ptr<Connection> conn) {
         co_return make_error(ErrorCode::unavailable, "cannot resolve {}: {}", options_.host,
                              ec.message());
     }
-    conn->step = "connecting";
+    RIVET_CO_TRY(co_await enter(conn, ConnectStep::connecting));
     co_await asio::async_connect(conn->tcp(), endpoints,
                                  asio::redirect_error(asio::use_awaitable, ec));
     if (ec) {
@@ -827,7 +899,7 @@ asio::awaitable<Status> Core::establish(std::shared_ptr<Connection> conn) {
     conn->tcp().set_option(asio::ip::tcp::no_delay(true), ec);  // latency only; best effort
 
     if (conn->tls) {
-        conn->step = "performing the TLS handshake";
+        RIVET_CO_TRY(co_await enter(conn, ConnectStep::tls_handshake));
         const std::string& name =
             options_.tls.server_name.empty() ? options_.host : options_.tls.server_name;
         RIVET_CO_TRY(security::prepare_client_stream(*conn->tls, name));
@@ -838,7 +910,7 @@ asio::awaitable<Status> Core::establish(std::shared_ptr<Connection> conn) {
         }
     }
 
-    conn->step = "waiting for the Hello response";
+    RIVET_CO_TRY(co_await enter(conn, ConnectStep::hello));
     const protocol::HelloRequest hello{.versions = protocol::kSupportedProtocolVersions,
                                        .max_payload_size = options_.max_response_bytes,
                                        .client_name = options_.client_name};
@@ -853,7 +925,7 @@ asio::awaitable<Status> Core::establish(std::shared_ptr<Connection> conn) {
     conn->decoder.set_max_payload_size(options_.max_response_bytes);
 
     if (options_.token) {
-        conn->step = "authenticating";
+        RIVET_CO_TRY(co_await enter(conn, ConnectStep::authenticating));
         const protocol::AuthenticateRequest authenticate{
             .mechanism = std::string(protocol::kTokenMechanism),
             .credential = to_bytes(*options_.token)};
@@ -882,14 +954,14 @@ asio::awaitable<Result<Bytes>> Core::exchange(std::shared_ptr<Connection> conn, 
     co_await conn->write(asio::buffer(frame.data(), frame.size()),
                          asio::redirect_error(asio::use_awaitable, ec));
     if (ec) {
-        co_return make_error(ErrorCode::unavailable, "{}: write failed: {}", conn->step,
+        co_return make_error(ErrorCode::unavailable, "{}: write failed: {}", describe(conn->step),
                              ec.message());
     }
     Result<protocol::Frame> reply = co_await read_frame(conn);
     if (!reply.ok()) {
         const ErrorCode code =
             reply.code() == ErrorCode::connection_lost ? ErrorCode::unavailable : reply.code();
-        co_return make_error(code, "{}: {}", conn->step, reply.error().message());
+        co_return make_error(code, "{}: {}", describe(conn->step), reply.error().message());
     }
     const protocol::FrameHeader& header = reply->header;
     if (header.correlation_id == 0 && header.type == MessageType::goodbye) {
@@ -902,7 +974,8 @@ asio::awaitable<Result<Bytes>> Core::exchange(std::shared_ptr<Connection> conn, 
     }
     if (!header.flags.response || header.type != type || header.correlation_id != correlation_id) {
         co_return make_error(ErrorCode::protocol_error, "{}: unexpected {} frame for id {}",
-                             conn->step, protocol::to_string(header.type), header.correlation_id);
+                             describe(conn->step), protocol::to_string(header.type),
+                             header.correlation_id);
     }
     RIVET_ASSIGN_OR_CO_RETURN(const protocol::ResponseEnvelope envelope,
                               protocol::decode_response_envelope(reply->payload));
@@ -951,9 +1024,7 @@ void Core::shutdown_io() {
     shutting_down_ = true;
     backoff_timer_.cancel();
     if (attempt_) {
-        attempt_->resolver.cancel();
-        asio::error_code ignored;
-        attempt_->tcp().close(ignored);
+        abort_attempt(*attempt_);
     }
     const std::vector<std::uint64_t> live = [this] {
         std::vector<std::uint64_t> seqs;

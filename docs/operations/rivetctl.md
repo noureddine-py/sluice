@@ -25,8 +25,8 @@ command's options and examples.
   | 0 | Success. |
   | 1 | The server refused the request: unknown topic, invalid value, already exists, a group that does not exist, `status` of a server that is not ready. |
   | 2 | Usage error: unknown command or option, malformed value, missing argument, or a destructive command without `--yes`. Nothing was sent. |
-  | 3 | Cannot reach the server: connection refused, unreachable host, a TLS handshake or protocol failure. |
-  | 4 | Timed out: `--timeout` passed before an answer, or before the request could be sent. |
+  | 3 | Cannot reach the server: connection refused, unreachable host, a TLS handshake or protocol failure. Also when `--timeout` passes while retrying a server that refused the earlier attempts. |
+  | 4 | Timed out: `--timeout` passed before an answer (including a server that accepts the connection but does not complete the handshake), or before the request could be sent. |
   | 5 | Not authenticated (missing or rejected token, untrusted TLS certificate) or not permitted by the ACL. |
   | 6 | Outcome unknown: the request was sent but no answer arrived, so it may or may not have been applied. Check before retrying. |
 

@@ -129,13 +129,18 @@ class Client {
     // Connects (TCP, the TLS handshake when enabled, Hello, and Authenticate
     // when a token is set), retrying with backoff until connect_timeout.
     // Fails with invalid_argument for bad options (including a CA file that
-    // cannot be loaded), timed_out or unavailable when the server cannot be
-    // reached in time, unauthenticated when the server's certificate is not
+    // cannot be loaded), unauthenticated when the server's certificate is not
     // accepted, protocol_error when the TLS handshake fails otherwise (for
     // example against a plaintext port), or the error the server answered
     // the handshake with (for example unauthenticated or
     // unsupported_version). Certificate and handshake failures are not
-    // retried.
+    // retried. When connect_timeout passes first, the failure says what the
+    // attempts found out: unavailable, with the latest failure, when
+    // attempts failed (connection refused, address not resolved, connection
+    // dropped), also when the deadline then cut off a later attempt before
+    // it reached the server; timed_out when it cut off the first attempt,
+    // with nothing answered, or an attempt whose TCP connection was accepted
+    // but whose handshake did not complete (a server that does not answer).
     [[nodiscard]] static Result<Client> connect(const ClientOptions& options);
 
     Client(Client&& other) noexcept;

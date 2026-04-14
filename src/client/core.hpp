@@ -35,6 +35,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -100,19 +101,46 @@ struct Request {
     Retry retry = Retry::once;
 };
 
+// The steps of a connection attempt, in order.
+enum class ConnectStep : std::uint8_t {
+    resolving,
+    connecting,  // the TCP connection
+    tls_handshake,
+    hello,  // the Hello request and its response
+    authenticating,
+};
+
+// What an attempt is doing at `step`, for messages ("timed out connecting").
+[[nodiscard]] std::string_view describe(ConnectStep step) noexcept;
+
+// Whether an attempt at `step` has reached the server: its TCP connection
+// was accepted.
+[[nodiscard]] constexpr bool reached_server(ConnectStep step) noexcept {
+    return step >= ConnectStep::tls_handshake;
+}
+
+// A test seam. Called on the I/O thread as connection attempt `attempt`
+// (counted from 1 over the core's life) enters `step`; the attempt then
+// waits the returned time before carrying the step out, as if the step had
+// taken that long. connect_timeout and close() cut the wait short like any
+// step. May do other work, but must not block.
+using ConnectStepHook =
+    std::function<std::chrono::milliseconds(std::uint32_t attempt, ConnectStep step)>;
+
 class Core {
   public:
     // invalid_argument naming the first option out of range.
     [[nodiscard]] static Status validate(const ClientOptions& options);
 
     // Starts the I/O thread; does not connect. Precondition: validate() ok.
-    explicit Core(ClientOptions options);
+    explicit Core(ClientOptions options, ConnectStepHook step_hook = {});
     Core(const Core&) = delete;
     Core& operator=(const Core&) = delete;
     ~Core();
 
     // Establishes the first connection, retrying with backoff until
-    // connect_timeout passes. Blocking; not on the I/O thread.
+    // connect_timeout passes; fails as Client::connect() documents.
+    // Blocking; not on the I/O thread.
     [[nodiscard]] Status connect();
 
     // Thread-safe. See the class comment.
@@ -174,6 +202,11 @@ class Core {
     [[nodiscard]] asio::awaitable<Result<protocol::Frame>> read_frame(
         std::shared_ptr<Connection> conn);
     [[nodiscard]] asio::awaitable<Status> establish(std::shared_ptr<Connection> conn);
+    // Moves an attempt on to `step`. Fails once the attempt has been
+    // aborted, so that no step starts after its deadline.
+    [[nodiscard]] asio::awaitable<Status> enter(std::shared_ptr<Connection> conn, ConnectStep step);
+    // Ends an attempt: fails whichever of its steps is pending.
+    static void abort_attempt(Connection& conn);
     // Writes one handshake request and returns the body of its answer.
     [[nodiscard]] asio::awaitable<Result<Bytes>> exchange(std::shared_ptr<Connection> conn,
                                                           protocol::MessageType type, Bytes body);
@@ -186,6 +219,7 @@ class Core {
 
     const ClientOptions options_;
     const Backoff backoff_;
+    const ConnectStepHook step_hook_;
     // Built by connect() when TLS is on, before the first connection.
     std::unique_ptr<asio::ssl::context> tls_context_;
     asio::io_context io_;
@@ -198,6 +232,7 @@ class Core {
     std::size_t pending_bytes_ = 0;
     std::shared_ptr<Connection> conn_;     // the open connection, if any
     std::shared_ptr<Connection> attempt_;  // a connection being established
+    std::uint32_t attempts_ = 0;           // connection attempts started
     bool connecting_ = false;
     bool shutting_down_ = false;
     // Attempts since a connection last answered a request; drives backoff.
