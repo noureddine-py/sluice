@@ -183,6 +183,50 @@ checkpoint costs two `fsync`s per partition. Startup notes `ignored recovery
 checkpoint` or `removed stale recovery checkpoint` are harmless: the segment
 is scanned in full that once.
 
+## Throttled clients
+
+**Signs.** Publishes fail with `throttled` ("topic T is over its publish
+quota ..." or "principal P is over ..."); rivetctl exits 1 with that
+message. Publish or fetch latency rises without the storage signs above.
+On `/metrics`:
+
+* `rivet_quota_throttled_total{quota}` rises: publishes refused by a
+  principal's or a topic's quota;
+* `rivet_quota_delayed_total{request}` and
+  `rivet_quota_delay_seconds_total{request}` rise: requests held to stay
+  within a quota;
+* `rivet_quota_fetch_budget_cut_total` rises: fetches returned less than
+  they asked for.
+
+A delayed publish or fetch is the quota working. A publish is refused only
+when it would have to wait longer than `quotas.max_publish_delay`. A fetch
+is never refused (ADR 0008).
+
+**Check.** Which quota applies:
+
+* the rules in `quotas.policy_file`, where the most specific matching rule
+  decides (an exact name, then the longest prefix, then `*`);
+* for principals the policy does not name, the defaults
+  `quotas.publish_bytes_per_second` and `quotas.fetch_bytes_per_second`.
+
+`rivet_quota_policy_rules` shows how many rules are in force. A
+`quota_policy_reload_failed` line in the log means the last edit was
+refused and the previous policy still applies.
+
+**Do.** If the limit is right, the client is sending or reading faster
+than it was allotted: spread the load over time, or give it its own
+principal with its own limit. To change a limit:
+
+1. Edit the policy file. One rule per line:
+   `topic telemetry-* publish 50MiB burst 100MiB`, or
+   `principal analytics fetch 100MiB`.
+2. Send `rivetd` SIGHUP.
+3. Check the log for `quota_policy_reloaded rules=N`. Open connections
+   get the new limits at once.
+
+Raising `max_publish_delay` turns refusals into longer waits. Keep it, and
+`max_fetch_delay`, well below the clients' request timeouts.
+
 ## Interrupted restore
 
 **Signs.** A directory named `<target>.restoring-<hex>` exists next to the
@@ -202,6 +246,35 @@ take the backup again.
 
 ## Expired credentials
 
-Authentication and credential handling land with the security work and are
-not part of 0.1 yet. This runbook will describe the expiry signals and the
-rotation procedure when that work exists.
+**Signs.** A client cannot connect. The SDK reports `unauthenticated`
+"credential expired", and `rivetctl` exits 5 with that message. `rivetd`
+logs `authentication_failed` with `reason="credential expired"` and the
+peer; the credential is never logged. Sessions that authenticated before
+the expiry keep working until they close, so the failures appear as
+clients reconnect.
+
+**Check.** The principal's `expires_at` in `security.credentials_file`
+(UTC, RFC 3339).
+
+**Do.** Each principal has exactly one token.
+
+1. Run `rivetd --generate-credential NAME`. It prints the token once, on
+   standard output, then its credentials-file entry.
+2. Replace the principal's `token_sha256`, and its `expires_at` (or remove
+   it), in the credentials file.
+3. Send `rivetd` SIGHUP and look for `security_reloaded` in the log. On
+   `security_reload_failed` nothing changed: fix the file and send SIGHUP
+   again.
+4. Give the client the new token. `rivetctl` reads it from `--token-file`
+   or `RIVET_TOKEN`.
+
+Between steps 3 and 4, a client that reconnects is refused. To rotate
+without that gap:
+
+1. Add a second principal with the same grants in the ACL file, and with
+   the new token.
+2. Move the clients over to it.
+3. Remove the old principal from both files, then send SIGHUP.
+
+Never put a token in a command line or a log; the credentials file holds
+only digests (`docs/security/threat-model.md` §5).

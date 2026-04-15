@@ -147,7 +147,8 @@ length-delimited and an orderly close is announced with Goodbye.
 | `quotas.max_connections_per_principal` | `src/server/quotas.hpp` |
 | `server.handshake_timeout` (includes the TLS handshake) and `server.idle_timeout` | `src/server/session.cpp` |
 | Requests in flight and queued response bytes per connection. At either limit the server stops reading; the memory formula is in the header. | `src/server/server_config.hpp` |
-| Publish bytes per second per principal: a token bucket that delays, then answers `throttled` | `src/server/quotas.hpp` |
+| Publish bytes per second per principal and per topic: token buckets that delay a publish, then answer `throttled` | `src/server/quotas.hpp`, ADR 0008 |
+| Fetch bytes per second per principal and per topic: a fetch over the rate waits and returns less, but is never refused | `src/server/quotas.hpp`, ADR 0008 |
 | Appends and bytes pending per partition | `storage.max_pending_*_per_partition` |
 | Longest fetch wait, list sizes and commit sizes | `docs/reference/configuration.md`, `wire-protocol.md` §12 |
 
@@ -166,8 +167,10 @@ length-delimited and an orderly close is announced with Goodbye.
   but never authenticates keeps its connection until `idle_timeout` (default
   10 minutes). Such connections count only against `max_connections`, so
   enough of them can exhaust it.
-* **Not all traffic is quota-limited.** Fetch bytes and request rate have no
-  per-principal quota; only publish bytes do.
+* **Request rate is not quota-limited.** Publish and fetch bytes are
+  limited per principal and per topic (ADR 0008). Requests that carry few
+  bytes (metadata, heartbeats, commits) are bounded only by the
+  per-connection in-flight limit and the connection caps.
 * **Revocation does not end live sessions.** A session keeps a revoked
   identity until it closes (its grants can still be withdrawn). Ending such
   sessions at once requires a restart.
@@ -190,5 +193,6 @@ length-delimited and an orderly close is announced with Goodbye.
 | `src/security/tls.*` | Server and client TLS contexts and host verification |
 | `src/server/access_control.*` | The Authenticator and Authorizer seams and their implementations |
 | `src/server/dispatcher.cpp` | Which permissions each request needs |
-| `src/server/quotas.*` | Per-principal quotas |
+| `src/server/quota_policy.*` | The quota policy file |
+| `src/server/quotas.*` | Publish and fetch quotas per principal and per topic, and the connection cap |
 | `src/daemon/daemon.cpp` | Loading, SIGHUP reload, transport policy |

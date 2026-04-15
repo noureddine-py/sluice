@@ -370,7 +370,7 @@ The server applies these checks in the order listed:
 | Unknown message type | dispatcher | response `unsupported` | kept |
 | Not authenticated | dispatcher | response `unauthenticated` | kept |
 | Not authorized (section 12.1) | dispatcher | response `permission_denied` | kept |
-| Publish over the principal's quota, beyond the longest delay | session | response `throttled` | kept |
+| Publish over its principal's or its topic's quota, beyond the longest delay (a fetch over its quota is delayed instead) | dispatcher, after authorization | response `throttled` | kept |
 | Malformed body (section 9 rule 4) | handler | response `protocol_error` | closed |
 | Publish batch fails validation (section 12.3) | handler | response with the validation's code | kept |
 | A semantically invalid request (bad topic name, unknown topic, ...) | handler | response with the request's error code | kept |
