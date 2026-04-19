@@ -3,7 +3,66 @@
 Updated at milestone boundaries. Git history is the record of individual
 changes; this file is the compact current state.
 
-## 2026-11-15, after milestones 5-8 (server, publish/fetch paths, groups wired)
+## 2026-11-16, after integrating the SDK, `rivetctl`, `rivet-bench` and quotas
+
+* **Revision:** the commit that adds this entry, on `main`.
+* **Implemented since the last checkpoint:**
+  * Midat: security (tokens, ACLs, TLS, per-principal quotas, SIGHUP
+    reload), and the SDK (client, producer with idempotence and
+    compression, group consumer, TLS, installable package).
+  * Midat: `rivetctl`, plus DescribeGroup and AlterTopicConfig.
+  * Noureddine Mermoune: `rivet-admin` verify, export, backup and restore; the
+    process-level acceptance tests; `rivet-bench` and its first results;
+    the nightly ASan soak.
+  * Hassan: partition repair (ADR 0006), the online-backup capture,
+    recovery checkpoints (ADR 0007), and per-topic and fetch quotas
+    (ADR 0008).
+* **Defects found and fixed:** see `docs/engineering/contributions.md`,
+  "Reviews that changed the code".
+* **Verified locally:**
+  * Each of the 16 commits integrated from the other roles' branches was
+    built and tested on its own (`-j4`). All built. Two had one failing
+    test each, both the connect-deadline misreport, fixed since in
+    `fbc3262`.
+  * At `6ceff12`, the `dev` build is clean with `-Werror` and 762 of 762
+    tests pass. The two tests that misreported passed 150 and 60 repeated
+    runs. Formatting is clean.
+  * The README's Running section, run verbatim, exits 0.
+  * Not run locally on this state: ASan, TSan, clang-tidy and Clang. CI
+    runs them.
+* **Hosted CI:**
+  * The last push observed was `1fe80d9`: every job passed.
+  * Earlier failures, both fixed: clang-tidy on three pushes (configure-only
+    analysis needed module scanning off, `6d50d38`), and `gcc` on `6d50d38`
+    (a test whose damage could vanish, `05aea32`).
+  * The nightly workflow has never run; it is scheduled daily at 03:17 UTC.
+  * The push that carries this entry had not been observed when this was
+    written.
+* **Active work:**
+  * Midat (session B): online backup of a running server over the
+    network.
+  * Noureddine Mermoune: `rivet-admin inspect` (offline diagnostics and a format
+    compatibility report), then a process-level test for acceptance
+    scenario 11.
+* **Measurements (tools/audit, at `6ceff12`):**
+  * Runtime C++: 23 820 code lines, against a target of 30 000. Not met:
+    6 180 short.
+  * Non-merge commits: 158 before this one, against a target of more than
+    200. Not met.
+  * By role: Hassan 95, Midat 30, Noureddine Mermoune 33.
+* **Performance:** `docs/benchmarks/results.md`.
+  * The figures are a baseline measured on a busy desktop at a
+    pre-integration commit.
+  * The recovery table predates recovery checkpoints and must be
+    re-measured.
+* **Next:**
+  * Integrate online backup and the inspector.
+  * Make scenario 11 process-level.
+  * Re-measure recovery.
+  * Run ASan and TSan on the new code.
+  * The release audit (milestone 15).
+
+## Earlier: 2026-11-15, after milestones 5-8 (server, publish/fetch paths, groups wired)
 
 * **Revision:** `849b465` on `main` (pushed).
 * **Implemented since the last checkpoint:** message body codecs; network
