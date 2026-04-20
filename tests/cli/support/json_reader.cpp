@@ -186,7 +186,7 @@ class Parser {
             if (!member) {
                 return std::nullopt;
             }
-            v.members.emplace_back(std::move(*key), std::move(*member));
+            v.members.push_back(JsonMember{.name = std::move(*key), .value = std::move(*member)});
             skip_space();
             if (consume("}")) {
                 return v;

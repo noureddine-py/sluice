@@ -9,10 +9,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace rivet::test {
+
+struct JsonMember;
 
 struct JsonValue {
     enum class Type : std::uint8_t { null, boolean, number, string, array, object };
@@ -21,7 +22,11 @@ struct JsonValue {
     bool boolean = false;
     std::string text;  // a string's value, or a number's digits
     std::vector<JsonValue> items;
-    std::vector<std::pair<std::string, JsonValue>> members;
+    // In document order. A named struct rather than std::pair: a vector may
+    // hold a type that is still incomplete here, but naming
+    // std::pair<std::string, JsonValue> instantiates the pair while JsonValue
+    // is incomplete, which Clang with libstdc++ rejects.
+    std::vector<JsonMember> members;
 
     [[nodiscard]] bool is(Type t) const noexcept { return type == t; }
     [[nodiscard]] bool has(std::string_view key) const;
@@ -31,6 +36,11 @@ struct JsonValue {
     [[nodiscard]] std::int64_t i64() const;
     // Member names in order.
     [[nodiscard]] std::vector<std::string> keys() const;
+};
+
+struct JsonMember {
+    std::string name;
+    JsonValue value;
 };
 
 [[nodiscard]] std::optional<JsonValue> parse_json(std::string_view text);
