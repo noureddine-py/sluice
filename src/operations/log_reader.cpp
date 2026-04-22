@@ -495,8 +495,8 @@ Result<PartitionScan> scan_partition(io::FileSystem& fs, const fs::path& root,
                                        return b.position == checkpoint->durable_size
                                               && b.base_offset == checkpoint->next_offset;
                                    })
-                   && !(scan.valid_end == checkpoint->durable_size
-                        && scan.next_offset == checkpoint->next_offset)) {
+                   && (scan.valid_end != checkpoint->durable_size
+                       || scan.next_offset != checkpoint->next_offset)) {
             findings.push_back(
                 {Severity::error, rel(seg_rel),
                  std::format("the recovery checkpoint records offsets up to {} as durable at "
