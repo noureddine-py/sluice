@@ -92,6 +92,14 @@ class Catalog {
     [[nodiscard]] Result<TopicInfo> update_topic_config(std::string_view name,
                                                         const TopicConfig& config);
 
+    // Grows the topic to `partitions`, journaling topic_partitions_added; the
+    // count never shrinks. Creates and syncs the new partitions' directories
+    // before the journal entry, as create_topic does; startup removes any
+    // left by a crash before it.
+    // Errors: invalid_argument (not larger, or above kMaxPartitionsPerTopic),
+    // unknown_topic, unavailable.
+    [[nodiscard]] Result<TopicInfo> add_partitions(std::string_view name, std::uint32_t partitions);
+
     // First deletion phase: journals `deleting`. From the moment this returns
     // the topic is invisible to find_topic(name) for new work.
     // Errors: unknown_topic, topic_being_deleted, unavailable.

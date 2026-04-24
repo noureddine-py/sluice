@@ -49,6 +49,11 @@ does when it meets something it does not understand.
 * **Wire.** Hello selects the highest protocol version both sides support or
   fails with `unsupported_version`, naming both ranges.
 
+**Entry types added during 0.1 development.** `topic_partitions_added` (type 7)
+is written only when partitions are added to a topic. A data directory in
+which that never happened contains no type-7 entry and is unaffected. One in
+which it did is refused, as above, by any build that predates the entry type.
+
 ## Rules for future versions
 
 1. A new version of an on-disk structure is introduced only together with a

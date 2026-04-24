@@ -163,6 +163,37 @@ Status Catalog::cleanup_topic_directories(CatalogRecovery& recovery) {
         removed = true;
         recovery.notes.push_back("removed orphaned topic directory " + name);
     }
+    for (const auto& [id, topic] : state_.topics) {
+        if (topic.state != TopicState::active) {
+            continue;
+        }
+        Result<std::vector<std::string>> entries = fs_->list_directory(dir_->topic_dir(id));
+        if (!entries.ok()) {
+            if (entries.code() == ErrorCode::not_found) {
+                continue;  // the partitions report it when they open
+            }
+            return std::move(entries).error();
+        }
+        bool removed_partition = false;
+        for (const std::string& entry : *entries) {
+            const std::optional<std::uint64_t> index = parse_topic_id(entry);
+            if (!index || *index < topic.partitions) {
+                continue;
+            }
+            // Left by an addition of partitions that crashed before it was
+            // journaled; it was created empty and nothing has written to it.
+            const std::string parked = std::format("{}.{}", id, entry);
+            RIVET_TRY(fs_->rename(dir_->topic_dir(id) / entry, dir_->trash_dir() / parked));
+            RIVET_TRY(fs_->remove_tree(dir_->trash_dir() / parked));
+            removed_partition = true;
+            recovery.notes.push_back(
+                std::format("removed orphaned partition directory {}/{}", id, entry));
+        }
+        if (removed_partition) {
+            RIVET_TRY(fs_->sync_directory(dir_->topic_dir(id)));
+            removed = true;
+        }
+    }
     if (removed || !trash.empty()) {
         RIVET_TRY(fs_->sync_directory(dir_->topics_dir()));
         RIVET_TRY(fs_->sync_directory(dir_->trash_dir()));
@@ -410,6 +441,35 @@ Result<TopicInfo> Catalog::update_topic_config(std::string_view name, const Topi
     }
     RIVET_TRY(journal(TopicConfigUpdated{topic->id, config}));
     topic->config = config;
+    return *topic;
+}
+
+Result<TopicInfo> Catalog::add_partitions(std::string_view name, std::uint32_t partitions) {
+    if (partitions == 0 || partitions > kMaxPartitionsPerTopic) {
+        return make_error(ErrorCode::invalid_argument, "a topic has 1 to {} partitions, not {}",
+                          kMaxPartitionsPerTopic, partitions);
+    }
+    const ExclusiveSection exclusive(*this);
+    std::optional<TopicInfo> topic = find_topic(name);
+    if (!topic) {
+        return make_error(ErrorCode::unknown_topic, "topic '{}' does not exist", name);
+    }
+    if (partitions <= topic->partitions) {
+        // Removing partitions would discard their records and move keys;
+        // asking for the current count is a mistake worth reporting too.
+        return make_error(ErrorCode::invalid_argument,
+                          "topic '{}' has {} partitions; partitions can only be added", name,
+                          topic->partitions);
+    }
+    // Directories first, as for create_topic: a crash before the journal
+    // entry leaves empty directories beyond the topic's count, which startup
+    // removes (and a retry would reuse); after it, they exist.
+    for (std::uint32_t p = topic->partitions; p < partitions; ++p) {
+        RIVET_TRY(fs_->create_directory(dir_->partition_dir(topic->id, p)));
+    }
+    RIVET_TRY(fs_->sync_directory(dir_->topic_dir(topic->id)));
+    RIVET_TRY(journal(TopicPartitionsAdded{.topic_id = topic->id, .partitions = partitions}));
+    topic->partitions = partitions;
     return *topic;
 }
 

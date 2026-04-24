@@ -53,6 +53,7 @@ Every record value is `u16 type` followed by the type's fields
 | 4 | `topic_deleting` | `u64 topic_id` |
 | 5 | `topic_deleted` | `u64 topic_id` |
 | 6 | `offsets_committed` | `string group`, `i64 commit_time_ms`, `u32 n`, n × (`u64 topic_id`, `u32 partition`, `u64 offset`, `u64 generation`, `string metadata`) |
+| 7 | `topic_partitions_added` | `u64 topic_id`, `u32 partitions` (the new count) |
 
 Topic config is `u8 durability`, `i64 retention_ms` (−1 = unlimited),
 `i64 retention_bytes` (−1 = unlimited), `u64 segment_bytes`, `i64 segment_ms`,
@@ -65,7 +66,10 @@ built so far (for example, deleting a topic that was never marked deleting)
 makes startup fail with `corrupt_data`.
 
 Only `durability` and `segment_bytes` are immutable after creation; the
-other config fields may be changed with `topic_config_updated`.
+other config fields may be changed with `topic_config_updated`. The partition
+count only grows: `topic_partitions_added` must name an active topic and a
+count above its current one and at most 1024, or it is `corrupt_data`. The
+snapshot stores each topic's current count, so it needs no change for it.
 
 ### Snapshot
 

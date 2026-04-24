@@ -38,6 +38,10 @@ TEST(MetadataCodec, EveryEntryTypeRoundTrips) {
 
     EXPECT_EQ(std::get<TopicDeleting>(round_trip(TopicDeleting{9})).topic_id, 9U);
     EXPECT_EQ(std::get<TopicDeleted>(round_trip(TopicDeleted{9})).topic_id, 9U);
+    const auto grown = std::get<TopicPartitionsAdded>(
+        round_trip(TopicPartitionsAdded{.topic_id = 9, .partitions = 12}));
+    EXPECT_EQ(grown.topic_id, 9U);
+    EXPECT_EQ(grown.partitions, 12U);
 
     const OffsetsCommitted commit{.group = "billing",
                                   .commit_time_ms = 55,
@@ -116,6 +120,44 @@ TEST(MetadataCodec, ApplyBuildsStateAndRejectsInconsistentEntries) {
     EXPECT_TRUE(s.topics.empty());
     EXPECT_TRUE(s.positions.empty()) << "positions are dropped with their topic";
     EXPECT_EQ(s.next_topic_id, 6U) << "ids are never reused";
+}
+
+TEST(MetadataCodec, TopicPartitionsAddedHasAFixedLayout) {
+    // Type 7, then u64 topic_id and u32 partitions, little-endian
+    // (docs/contracts/metadata.md).
+    const Bytes encoded = encode_entry(TopicPartitionsAdded{.topic_id = 5, .partitions = 3});
+    const Bytes expected = {std::byte{7}, std::byte{0}, std::byte{5}, std::byte{0}, std::byte{0},
+                            std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+                            std::byte{3}, std::byte{0}, std::byte{0}, std::byte{0}};
+    EXPECT_EQ(encoded, expected);
+}
+
+TEST(MetadataCodec, PartitionsOnlyGrowOnActiveTopics) {
+    CatalogState s;
+    ASSERT_TRUE(apply_entry(s, TopicCreated{sample_topic(5, "orders")}).ok());
+    const std::uint32_t before = s.topics.at(5).partitions;
+    EXPECT_EQ(apply_entry(s, TopicPartitionsAdded{.topic_id = 5, .partitions = before}).code(),
+              ErrorCode::corrupt_data)
+        << "the same count is not growth";
+    EXPECT_EQ(apply_entry(s, TopicPartitionsAdded{.topic_id = 5, .partitions = before - 1}).code(),
+              ErrorCode::corrupt_data);
+    EXPECT_EQ(apply_entry(
+                  s, TopicPartitionsAdded{.topic_id = 5, .partitions = kMaxPartitionsPerTopic + 1})
+                  .code(),
+              ErrorCode::corrupt_data);
+    EXPECT_EQ(apply_entry(s, TopicPartitionsAdded{.topic_id = 6, .partitions = 9}).code(),
+              ErrorCode::corrupt_data)
+        << "unknown topic";
+    ASSERT_TRUE(apply_entry(s, TopicPartitionsAdded{.topic_id = 5, .partitions = before + 2}).ok());
+    EXPECT_EQ(s.topics.at(5).partitions, before + 2);
+    // A commit for a new partition is now consistent.
+    EXPECT_TRUE(
+        apply_entry(s, OffsetsCommitted{.group = "g", .commits = {{5, before + 1, 0, 1, ""}}})
+            .ok());
+    ASSERT_TRUE(apply_entry(s, TopicDeleting{5}).ok());
+    EXPECT_EQ(apply_entry(s, TopicPartitionsAdded{.topic_id = 5, .partitions = before + 3}).code(),
+              ErrorCode::corrupt_data)
+        << "a deleting topic does not grow";
 }
 
 // Found by the metadata_entry fuzz target (regression input in

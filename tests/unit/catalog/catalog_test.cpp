@@ -1,6 +1,9 @@
 #include "catalog/catalog.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <filesystem>
+#include <string>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -138,6 +141,76 @@ TEST_F(CatalogTest, UpdateConfigRejectsImmutableFields) {
     EXPECT_EQ(o.catalog->update_topic_config("t", c).code(), ErrorCode::invalid_argument);
     EXPECT_EQ(o.catalog->update_topic_config("missing", TopicConfig{}).code(),
               ErrorCode::unknown_topic);
+}
+
+TEST_F(CatalogTest, PartitionsAreAddedDurablyAndNeverRemoved) {
+    std::uint64_t id = 0;
+    {
+        auto o = open();
+        id = o.catalog->create_topic("grows", 2, TopicConfig{}).value().id;
+        const auto grown = o.catalog->add_partitions("grows", 5);
+        ASSERT_TRUE(grown.ok()) << grown.error().to_string();
+        EXPECT_EQ(grown->partitions, 5U);
+        EXPECT_EQ(grown->id, id) << "the same topic, not a new one";
+        EXPECT_EQ(o.catalog->find_topic("grows")->partitions, 5U);
+
+        const auto same = o.catalog->add_partitions("grows", 5);
+        EXPECT_EQ(same.code(), ErrorCode::invalid_argument);
+        EXPECT_NE(same.error().message().find("can only be added"), std::string::npos);
+        EXPECT_EQ(o.catalog->add_partitions("grows", 3).code(), ErrorCode::invalid_argument);
+        EXPECT_EQ(o.catalog->add_partitions("grows", kMaxPartitionsPerTopic + 1).code(),
+                  ErrorCode::invalid_argument);
+        EXPECT_EQ(o.catalog->add_partitions("missing", 8).code(), ErrorCode::unknown_topic);
+        // A position on a new partition is accepted.
+        ASSERT_TRUE(
+            o.catalog->commit_offsets("g", std::vector<OffsetCommit>{{id, 4, 7, 1, ""}}).ok());
+    }
+    {
+        auto o = open();  // replayed from the metadata log
+        EXPECT_FALSE(o.recovery.snapshot_loaded);
+        EXPECT_EQ(o.catalog->find_topic("grows")->partitions, 5U);
+        ASSERT_TRUE(o.catalog->snapshot().ok());
+        ASSERT_TRUE(o.catalog->add_partitions("grows", 6).ok());
+    }
+    auto o = open();  // the snapshot, then one more entry
+    EXPECT_TRUE(o.recovery.snapshot_loaded);
+    EXPECT_EQ(o.catalog->find_topic("grows")->partitions, 6U);
+    EXPECT_EQ(o.catalog->committed_position("g", id, 4)->offset, 7U);
+}
+
+TEST_F(CatalogTest, StartupRemovesPartitionDirectoriesThatWereNeverJournaled) {
+    std::uint64_t id = 0;
+    {
+        auto o = open();
+        id = o.catalog->create_topic("t", 2, TopicConfig{}).value().id;
+    }
+    // What an addition of partitions leaves when it crashes after creating
+    // its directories but before journaling: empty directories past the count.
+    const auto topic_dir = root_ / "topics" / std::to_string(id);
+    std::filesystem::create_directory(topic_dir / "2");
+    std::filesystem::create_directory(topic_dir / "3");
+    std::filesystem::create_directory(topic_dir / "not-a-partition");
+    auto o = open();
+    EXPECT_FALSE(std::filesystem::exists(topic_dir / "2"));
+    EXPECT_FALSE(std::filesystem::exists(topic_dir / "3"));
+    EXPECT_TRUE(std::filesystem::exists(topic_dir / "0"));
+    EXPECT_TRUE(std::filesystem::exists(topic_dir / "1"));
+    EXPECT_TRUE(std::filesystem::exists(topic_dir / "not-a-partition"))
+        << "only directories named like partitions are judged";
+    const auto noted = std::ranges::count_if(o.recovery.notes, [](const std::string& n) {
+        return n.starts_with("removed orphaned partition directory");
+    });
+    EXPECT_EQ(noted, 2);
+    // A later addition creates them afresh.
+    ASSERT_TRUE(o.catalog->add_partitions("t", 4).ok());
+    EXPECT_TRUE(std::filesystem::is_directory(topic_dir / "3"));
+}
+
+TEST_F(CatalogTest, ADeletingTopicCannotGrow) {
+    auto o = open();
+    ASSERT_TRUE(o.catalog->create_topic("doomed", 1, TopicConfig{}).ok());
+    ASSERT_TRUE(o.catalog->begin_delete_topic("doomed").ok());
+    EXPECT_EQ(o.catalog->add_partitions("doomed", 2).code(), ErrorCode::unknown_topic);
 }
 
 TEST_F(CatalogTest, TwoPhaseDeletion) {

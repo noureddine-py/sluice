@@ -176,6 +176,7 @@ void metadata_seeds(SeedWriter& out) {
         {"config-updated", TopicConfigUpdated{.topic_id = 1, .config = updated}},
         {"topic-deleting", TopicDeleting{.topic_id = 1}},
         {"topic-deleted", TopicDeleted{.topic_id = 2}},
+        {"partitions-added", TopicPartitionsAdded{.topic_id = 1, .partitions = 8}},
         {"offsets-committed", OffsetsCommitted{.group = "billing",
                                                .commit_time_ms = 1'700'000'002,
                                                .commits = {{1, 0, 10, 7, "a"}, {1, 3, 99, 7, ""}}}},

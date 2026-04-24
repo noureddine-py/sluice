@@ -18,6 +18,7 @@ enum class EntryType : std::uint16_t {
     topic_deleting = 4,
     topic_deleted = 5,
     offsets_committed = 6,
+    topic_partitions_added = 7,
 };
 
 void encode_optional_i64(ByteWriter& w, const std::optional<std::int64_t>& v) {
@@ -162,6 +163,10 @@ Bytes encode_entry(const MetadataEntry& entry) {
             } else if constexpr (std::is_same_v<T, TopicDeleted>) {
                 w.u16(static_cast<std::uint16_t>(EntryType::topic_deleted));
                 w.u64(e.topic_id);
+            } else if constexpr (std::is_same_v<T, TopicPartitionsAdded>) {
+                w.u16(static_cast<std::uint16_t>(EntryType::topic_partitions_added));
+                w.u64(e.topic_id);
+                w.u32(e.partitions);
             } else {
                 static_assert(std::is_same_v<T, OffsetsCommitted>);
                 w.u16(static_cast<std::uint16_t>(EntryType::offsets_committed));
@@ -214,6 +219,13 @@ Result<MetadataEntry> decode_entry(ByteSpan data) {
         case EntryType::topic_deleted: {
             TopicDeleted e;
             RIVET_ASSIGN_OR_RETURN(e.topic_id, r.u64());
+            out = e;
+            break;
+        }
+        case EntryType::topic_partitions_added: {
+            TopicPartitionsAdded e;
+            RIVET_ASSIGN_OR_RETURN(e.topic_id, r.u64());
+            RIVET_ASSIGN_OR_RETURN(e.partitions, r.u32());
             out = e;
             break;
         }
@@ -283,6 +295,15 @@ Status check_entry(const CatalogState& state, const MetadataEntry& entry) {
                     return inconsistent(
                         std::format("topic {} deleted without being marked deleting", e.topic_id));
                 }
+            } else if constexpr (std::is_same_v<T, TopicPartitionsAdded>) {
+                const TopicInfo* t = state.find_topic(e.topic_id);
+                if (t == nullptr || t->state != TopicState::active) {
+                    return inconsistent(std::format("entry names unknown topic {}", e.topic_id));
+                }
+                if (e.partitions <= t->partitions || e.partitions > kMaxPartitionsPerTopic) {
+                    return inconsistent(std::format("topic {} cannot go from {} to {} partitions",
+                                                    e.topic_id, t->partitions, e.partitions));
+                }
             } else {
                 static_assert(std::is_same_v<T, OffsetsCommitted>);
                 for (const OffsetCommit& c : e.commits) {
@@ -318,6 +339,8 @@ void apply_checked_entry(CatalogState& state, const MetadataEntry& entry) {
                 state.topics.erase(e.topic_id);
                 std::erase_if(state.positions,
                               [&](const auto& kv) { return kv.first.topic_id == e.topic_id; });
+            } else if constexpr (std::is_same_v<T, TopicPartitionsAdded>) {
+                state.topics.at(e.topic_id).partitions = e.partitions;
             } else {
                 for (const OffsetCommit& c : e.commits) {
                     state.positions[PositionKey{e.group, c.topic_id, c.partition}] =

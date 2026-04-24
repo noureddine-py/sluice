@@ -64,6 +64,11 @@ struct TopicDeleting {
 struct TopicDeleted {
     std::uint64_t topic_id = 0;
 };
+// A topic's partition count grows to `partitions`; it never shrinks.
+struct TopicPartitionsAdded {
+    std::uint64_t topic_id = 0;
+    std::uint32_t partitions = 0;
+};
 struct OffsetCommit {
     std::uint64_t topic_id = 0;
     std::uint32_t partition = 0;
@@ -78,7 +83,7 @@ struct OffsetsCommitted {
 };
 
 using MetadataEntry = std::variant<ServerStarted, TopicCreated, TopicConfigUpdated, TopicDeleting,
-                                   TopicDeleted, OffsetsCommitted>;
+                                   TopicDeleted, OffsetsCommitted, TopicPartitionsAdded>;
 
 [[nodiscard]] Bytes encode_entry(const MetadataEntry& entry);
 // corrupt_data for malformed input; unsupported_format for an entry type this
