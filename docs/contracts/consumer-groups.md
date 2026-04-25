@@ -34,10 +34,12 @@ record and committing past it.
 ## 3. Generations and assignment
 
 * The **generation** identifies one membership and assignment of a group. It
-  changes exactly when the set of members or the topics any member subscribes
-  to changes: a join by a new member, a rejoin with a different subscription,
-  a leave, or a lease expiry. A rejoin with an unchanged subscription returns
-  the current generation and assignment without starting a new one.
+  changes exactly when the set of members, the topics any member subscribes
+  to, or the partitions of those topics change: a join by a new member, a
+  rejoin with a different subscription, a leave, a lease expiry, or a
+  subscribed topic being deleted or gaining partitions (`delivery.md` §14).
+  A rejoin with an unchanged subscription returns the current generation and
+  assignment without starting a new one.
 * Generations are `u64` values `(incarnation << 32) | counter`. The counter
   starts at 1 in each server incarnation. Because the incarnation increases at
   every start (`metadata.md`), a generation from before a restart is always

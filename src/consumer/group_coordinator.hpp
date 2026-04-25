@@ -112,6 +112,10 @@ class GroupCoordinator {
     // Starts a new generation for every group subscribed to `topic`, whose
     // partitions no longer exist.
     void on_topic_deleted(std::string_view topic);
+    // Starts a new generation for every group subscribed to `topic`, which
+    // has gained partitions: the new assignment includes them. Call it once
+    // the partition count lookup reports the new count.
+    void on_topic_partitions_changed(std::string_view topic);
 
     [[nodiscard]] std::optional<GroupDescription> describe(std::string_view group) const;
     [[nodiscard]] std::vector<std::string> list_groups() const;
@@ -140,6 +144,8 @@ class GroupCoordinator {
 
     // Require the group's mutex.
     void start_generation(Group& group);
+    // A new generation for every group with a member subscribed to `topic`.
+    void rebalance_subscribers(std::string_view topic);
     std::size_t expire_locked(Group& group, MonoTime now);
     [[nodiscard]] Status check_generation(const Group& group, std::uint64_t generation) const;
     void renew(Member& member) const;

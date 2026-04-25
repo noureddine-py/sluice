@@ -12,7 +12,14 @@
 //   on its original executor.
 // * Plain functions are non-blocking and safe from any thread.
 // * `topics_mu_` (shared) guards the topic registry and is never held across
-//   a suspension point or blocking call.
+//   a suspension point or blocking call. A topic's description and partition
+//   set are immutable snapshots, replaced under the exclusive lock: a request
+//   copies them once, under the shared lock, and works on a consistent view
+//   however the topic changes meanwhile.
+// * `admin_mu_` serializes topic administration (create, alter, add
+//   partitions, the first phase of delete). It is held only on the pool,
+//   around the catalog change and the runtime change that follows it, so no
+//   two of them interleave: a deletion never misses partitions being added.
 //
 // Shutdown: shutdown() stops the maintenance loops, closes every partition
 // (syncing os_buffered data first) and joins the pool. Callers must have
@@ -23,6 +30,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <string>
@@ -172,6 +180,16 @@ class Broker {
         std::string name, std::uint32_t partitions, catalog::TopicConfig config);
     [[nodiscard]] asio::awaitable<Result<TopicDescription>> update_topic_config(
         std::string name, catalog::TopicConfig config);
+    // Grows the topic to `partitions` (delivery.md section 14). The new
+    // partitions are journaled, created and started before any request can
+    // see them, and groups subscribed to the topic start a new generation so
+    // their members are assigned them. Existing partitions are untouched.
+    // Errors: invalid_argument (not larger, or above the limit),
+    // unknown_topic, topic_deleted, unavailable. If the new partitions are
+    // journaled but cannot be opened, the error says so; they are opened at
+    // the next restart, or by the next successful add_partitions.
+    [[nodiscard]] asio::awaitable<Result<TopicDescription>> add_partitions(
+        std::string name, std::uint32_t partitions);
     // Two-phase: journals the deletion, closes the partitions (failing their
     // queued work with topic_deleted), then removes the files.
     [[nodiscard]] asio::awaitable<Status> delete_topic(std::string name);
@@ -239,20 +257,40 @@ class Broker {
     }
 
   private:
+    using PartitionSet = std::vector<std::shared_ptr<PartitionWorker>>;
+
+    // A topic as the broker serves it. `info` and `partitions` are replaced,
+    // never modified, under the exclusive topics_mu_; `limits` is written
+    // under it too. Read them through a TopicView.
     struct TopicRuntime {
-        catalog::TopicInfo info;
-        std::vector<std::shared_ptr<PartitionWorker>> partitions;
+        std::shared_ptr<const catalog::TopicInfo> info;
+        std::shared_ptr<const PartitionSet> partitions;
         record::BatchLimits limits;
         std::atomic<bool> deleting{false};
     };
 
+    // A consistent view of one topic, copied under the shared lock.
+    struct TopicView {
+        std::shared_ptr<TopicRuntime> runtime;
+        std::shared_ptr<const catalog::TopicInfo> info;
+        std::shared_ptr<const PartitionSet> partitions;
+        record::BatchLimits limits;
+    };
+
     [[nodiscard]] Status recover(BrokerRecovery& recovery);
+    // Opens partitions [first, info.partitions), creating missing ones.
+    [[nodiscard]] Result<PartitionSet> open_partitions(const catalog::TopicInfo& info,
+                                                       std::uint32_t first,
+                                                       BrokerRecovery* recovery);
     [[nodiscard]] Result<std::shared_ptr<TopicRuntime>> open_topic(const catalog::TopicInfo& info,
                                                                    BrokerRecovery* recovery);
-    [[nodiscard]] Result<std::shared_ptr<TopicRuntime>> find_runtime(std::string_view topic) const;
+    // unknown_topic, or topic_deleted once its deletion has begun.
+    [[nodiscard]] Result<TopicView> find_view(std::string_view topic) const;
+    // The caller holds topics_mu_.
+    [[nodiscard]] static TopicView view_of(const std::shared_ptr<TopicRuntime>& runtime);
     [[nodiscard]] Result<std::shared_ptr<PartitionWorker>> find_partition(
         std::string_view topic, std::uint32_t partition) const;
-    [[nodiscard]] TopicDescription describe(const TopicRuntime& runtime) const;
+    [[nodiscard]] TopicDescription describe(const TopicView& view) const;
     [[nodiscard]] PartitionWorkerOptions worker_options(const catalog::TopicConfig& config) const;
     [[nodiscard]] asio::awaitable<void> sweep_loop();
 
@@ -264,6 +302,7 @@ class Broker {
     std::unique_ptr<catalog::Catalog> catalog_;
     std::unique_ptr<consumer::GroupCoordinator> coordinator_;
 
+    std::mutex admin_mu_;  // held only on the pool
     mutable std::shared_mutex topics_mu_;
     std::map<std::string, std::shared_ptr<TopicRuntime>, std::less<>> topics_;
 

@@ -1,5 +1,6 @@
 #include "broker/broker.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <future>
@@ -162,6 +163,144 @@ TEST_F(BrokerTest, TopicsAndDataSurviveRestart) {
     EXPECT_EQ(d->partitions[1].offsets.high_watermark, 5U);
     EXPECT_EQ(values_in(fetch("durable", 1, 0)->batches).size(), 5U);
     EXPECT_EQ(publish("durable", 1, 1)->base_offset, 5U);
+}
+
+TEST_F(BrokerTest, AddedPartitionsTakeRecordsAndSurviveARestart) {
+    create("orders", 2);
+    ASSERT_TRUE(publish("orders", 0, 3, "old").ok());
+    EXPECT_EQ(publish("orders", 3, 1).code(), ErrorCode::unknown_partition);
+
+    const auto grown = run(broker_->add_partitions("orders", 4));
+    ASSERT_TRUE(grown.ok()) << grown.error().to_string();
+    ASSERT_EQ(grown->partitions.size(), 4U);
+    EXPECT_EQ(grown->info.partitions, 4U);
+    EXPECT_EQ(grown->partitions[3].offsets.high_watermark, 0U) << "a new partition starts empty";
+    const auto into_new = publish("orders", 3, 2, "new");
+    ASSERT_TRUE(into_new.ok()) << into_new.error().to_string();
+    EXPECT_EQ(values_in(fetch("orders", 0, 0)->batches),
+              (std::vector<std::string>{"old-0", "old-1", "old-2"}))
+        << "existing partitions are untouched";
+
+    reopen();
+    const auto described = broker_->describe_topic("orders");
+    ASSERT_TRUE(described.ok());
+    EXPECT_EQ(described->partitions.size(), 4U);
+    EXPECT_EQ(values_in(fetch("orders", 3, 0)->batches),
+              (std::vector<std::string>{"new-0", "new-1"}));
+    EXPECT_EQ(recovery_.partitions_opened, 4U);
+}
+
+TEST_F(BrokerTest, PartitionsOnlyGrow) {
+    create("orders", 3);
+    EXPECT_EQ(run(broker_->add_partitions("orders", 3)).code(), ErrorCode::invalid_argument);
+    EXPECT_EQ(run(broker_->add_partitions("orders", 2)).code(), ErrorCode::invalid_argument);
+    EXPECT_EQ(run(broker_->add_partitions("orders", catalog::kMaxPartitionsPerTopic + 1)).code(),
+              ErrorCode::invalid_argument);
+    EXPECT_EQ(run(broker_->add_partitions("missing", 4)).code(), ErrorCode::unknown_topic);
+    EXPECT_EQ(broker_->describe_topic("orders")->partitions.size(), 3U);
+}
+
+TEST_F(BrokerTest, AddingPartitionsRebalancesSubscribedGroups) {
+    create("orders", 2);
+    const auto member = broker_->join_group("billing", "", {"orders"}, 10s);
+    ASSERT_TRUE(member.ok()) << member.error().to_string();
+    ASSERT_EQ(member->assignment.size(), 1U);
+    EXPECT_EQ(member->assignment[0].partitions, (std::vector<std::uint32_t>{0, 1}));
+
+    ASSERT_TRUE(run(broker_->add_partitions("orders", 3)).ok());
+    // The member's generation is over; rejoining assigns the new partition.
+    EXPECT_EQ(broker_->heartbeat("billing", member->member_id, member->generation).code(),
+              ErrorCode::rebalance_required);
+    const auto rejoined = broker_->join_group("billing", member->member_id, {"orders"}, 10s);
+    ASSERT_TRUE(rejoined.ok()) << rejoined.error().to_string();
+    EXPECT_GT(rejoined->generation, member->generation);
+    ASSERT_EQ(rejoined->assignment.size(), 1U);
+    EXPECT_EQ(rejoined->assignment[0].partitions, (std::vector<std::uint32_t>{0, 1, 2}));
+    // A commit for the new partition is accepted.
+    ASSERT_TRUE(publish("orders", 2, 1).ok());
+    EXPECT_TRUE(run(broker_->commit_offsets("billing", rejoined->member_id, rejoined->generation,
+                                            {{"orders", 2, 1, ""}}))
+                    .ok());
+    // Groups that do not subscribe to the topic keep their generation.
+    create("audit", 1);
+    const auto other = broker_->join_group("auditors", "", {"audit"}, 10s);
+    ASSERT_TRUE(other.ok());
+    ASSERT_TRUE(run(broker_->add_partitions("orders", 4)).ok());
+    EXPECT_TRUE(broker_->heartbeat("auditors", other->member_id, other->generation).ok());
+}
+
+TEST_F(BrokerTest, ABackupDuringGrowthCapturesEveryJournaledPartition) {
+    create("orders", 1);
+    ASSERT_TRUE(publish("orders", 0, 2).ok());
+    ASSERT_TRUE(run(broker_->add_partitions("orders", 3)).ok());
+    ASSERT_TRUE(publish("orders", 2, 1).ok());
+    const auto capture = broker_->capture_backup();
+    ASSERT_TRUE(capture.ok()) << capture.error().to_string();
+    ASSERT_EQ(capture->partitions.size(), 3U);
+    EXPECT_EQ(capture->partitions[2].partition, 2U);
+    EXPECT_EQ(capture->partitions[2].log.high_watermark, 1U) << "a served partition is pinned";
+    EXPECT_FALSE(capture->partitions[2].log.segments.empty());
+    EXPECT_EQ(capture->partitions[1].log.high_watermark, 0U);
+}
+
+// Growth publishes a new partition set while requests read the old one, and
+// a deletion racing with growth must close every partition it opened. Run
+// under TSan for the data-race half of the claim.
+TEST_F(BrokerTest, GrowthIsSafeAgainstConcurrentRequestsAndDeletion) {
+    create("busy", 1);
+    std::atomic<bool> done{false};
+    std::atomic<int> acked{0};
+    std::thread publisher([&] {
+        while (!done.load()) {
+            if (publish("busy", 0, 1).ok()) {
+                acked.fetch_add(1);
+            }
+        }
+    });
+    std::thread reader([&] {
+        while (!done.load()) {
+            (void)broker_->describe_topic("busy");
+            (void)broker_->health();
+            (void)broker_->list_topics("");
+            (void)broker_->capture_backup();
+        }
+    });
+    for (std::uint32_t n = 2; n <= 8; ++n) {
+        ASSERT_TRUE(run(broker_->add_partitions("busy", n)).ok());
+        ASSERT_TRUE(publish("busy", n - 1, 1).ok()) << "partition " << n - 1 << " serves at once";
+    }
+    done.store(true);
+    publisher.join();
+    reader.join();
+    EXPECT_GT(acked.load(), 0);
+    const auto f = fetch("busy", 0, 0, 0ms, 64U << 20U);
+    ASSERT_TRUE(f.ok());
+    EXPECT_EQ(f->high_watermark, static_cast<std::uint64_t>(acked.load()));
+
+    for (int round = 0; round < 10; ++round) {
+        const std::string name = "race-" + std::to_string(round);
+        create(name, 1);
+        auto grow = spawn(broker_->add_partitions(name, 6));
+        auto remove = spawn(broker_->delete_topic(name));
+        const auto grown = grow.get();
+        const Status removed = remove.get();
+        EXPECT_TRUE(removed.ok()) << removed.error().to_string();
+        if (!grown.ok()) {
+            EXPECT_TRUE(grown.code() == ErrorCode::topic_deleted
+                        || grown.code() == ErrorCode::unknown_topic)
+                << grown.error().to_string();
+        }
+        EXPECT_EQ(broker_->describe_topic(name).code(), ErrorCode::unknown_topic);
+    }
+    // Nothing of the deleted topics is left behind, open or on disk.
+    reopen();
+    EXPECT_EQ(broker_->list_topics("race-").size(), 0U);
+    std::size_t topic_dirs = 0;
+    for ([[maybe_unused]] const auto& entry :
+         std::filesystem::directory_iterator(config_.data_dir / "topics")) {
+        ++topic_dirs;
+    }
+    EXPECT_EQ(topic_dirs, 1U) << "only 'busy' remains";
 }
 
 TEST_F(BrokerTest, SecondBrokerCannotOwnTheDataDirectory) {

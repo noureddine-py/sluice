@@ -12,7 +12,7 @@ storage.
 
 | Term | Meaning |
 | --- | --- |
-| Topic | Named stream with a fixed partition count chosen at creation. |
+| Topic | Named stream with a partition count chosen at creation, which can be raised but never lowered (section 14). |
 | Partition | Totally ordered, append-only log identified by `(topic, partition index)`. |
 | Offset | Unsigned 64-bit position of a record within one partition. Offsets start at 0, increase by exactly 1 per record, and are never reused, even after retention removes the record. |
 | Batch | The unit of publication: one or more records published to one partition by one request. |
@@ -38,9 +38,10 @@ records 0..9 commits 10.
   pipelining described in the wire protocol (requests on one connection to one
   partition are appended in the order received).
 * Key-based partitioning is a client concern. The SDK's default partitioner is
-  deterministic for a given key and partition count; changing the partition
-  count is not supported in 0.1, so key-to-partition mapping is stable for the
-  lifetime of a topic.
+  deterministic for a given key and partition count. Adding partitions
+  (section 14) changes the count, so records with the same key may go to a
+  different partition afterwards. Ordering per key is then kept within each
+  partition, but not across the change.
 
 ## 3. The states of a publication
 
@@ -319,3 +320,19 @@ See `docs/contracts/consumer-groups.md` for the full model. Summary:
 * A topic with the same name cannot be created until deletion completes
   (`topic_being_deleted`). A recreated topic gets a new id; committed group
   positions for the old topic are discarded with it.
+* **Adding partitions.** A topic's partition count can be raised, up to
+  1024, but never lowered; lowering would discard records.
+  * The new partitions' directories are created and synced first. The
+    growth is then journaled (`topic_partitions_added`), and the partitions
+    are opened and take requests before the call returns. A crash before the
+    journal entry leaves empty directories, which startup removes. After it,
+    the partitions are opened like any other at the next start.
+  * Existing partitions, their offsets and their committed positions are
+    untouched. New partitions start at offset 0.
+  * Every group subscribed to the topic starts a new generation (see
+    `consumer-groups.md` §3), and its members are assigned the new
+    partitions when they rejoin. A new partition has no committed position,
+    so a consumer starts it by its reset policy. Use `earliest` so that
+    records published to it before the group's first fetch are not skipped.
+  * Producers send to the new partitions only once they know the new count.
+    Keyed records move as described in section 2.

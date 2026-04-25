@@ -306,6 +306,14 @@ std::size_t GroupCoordinator::expire_sessions() {
 }
 
 void GroupCoordinator::on_topic_deleted(std::string_view topic) {
+    rebalance_subscribers(topic);
+}
+
+void GroupCoordinator::on_topic_partitions_changed(std::string_view topic) {
+    rebalance_subscribers(topic);
+}
+
+void GroupCoordinator::rebalance_subscribers(std::string_view topic) {
     std::vector<std::shared_ptr<Group>> groups;
     {
         const std::scoped_lock lock(mu_);
