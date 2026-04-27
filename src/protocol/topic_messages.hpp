@@ -146,6 +146,24 @@ struct AlterTopicConfigRequest {
                            const AlterTopicConfigRequest&) = default;
 };
 
+// Raises a topic's partition count to `partitions` (delivery.md section 14).
+// A count that is not larger than the current one, or above 1024, fails
+// with invalid_argument (a value rule).
+struct CreatePartitionsRequest {
+    static constexpr MessageType kType = MessageType::create_partitions;
+    using Response = TopicDescription;
+
+    std::string name{};
+    std::uint32_t partitions = 0;
+
+    [[nodiscard]] Status validate() const;
+    void encode(ByteWriter& out) const;
+    [[nodiscard]] static Result<CreatePartitionsRequest> decode(ByteSpan body);
+
+    friend bool operator==(const CreatePartitionsRequest&,
+                           const CreatePartitionsRequest&) = default;
+};
+
 struct TopicSummary {
     std::string name{};
     std::uint64_t topic_id = 0;

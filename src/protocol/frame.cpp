@@ -52,6 +52,8 @@ std::string_view to_string(MessageType type) noexcept {
             return "list_topics";
         case MessageType::alter_topic_config:
             return "alter_topic_config";
+        case MessageType::create_partitions:
+            return "create_partitions";
         case MessageType::publish:
             return "publish";
         case MessageType::fetch:

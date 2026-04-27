@@ -40,13 +40,15 @@ namespace rivet::server {
 
 inline constexpr std::string_view kServerVersion = "rivetd 0.1.0";
 
-using Request = std::variant<
-    protocol::CreateTopicRequest, protocol::AlterTopicConfigRequest, protocol::DeleteTopicRequest,
-    protocol::DescribeTopicRequest, protocol::ListTopicsRequest, protocol::PublishRequest,
-    protocol::FetchRequest, protocol::ListOffsetsRequest, protocol::InitProducerRequest,
-    protocol::JoinGroupRequest, protocol::HeartbeatRequest, protocol::CommitOffsetsRequest,
-    protocol::FetchCommittedOffsetsRequest, protocol::LeaveGroupRequest,
-    protocol::DescribeGroupRequest, protocol::ServerStatusRequest>;
+using Request =
+    std::variant<protocol::CreateTopicRequest, protocol::AlterTopicConfigRequest,
+                 protocol::CreatePartitionsRequest, protocol::DeleteTopicRequest,
+                 protocol::DescribeTopicRequest, protocol::ListTopicsRequest,
+                 protocol::PublishRequest, protocol::FetchRequest, protocol::ListOffsetsRequest,
+                 protocol::InitProducerRequest, protocol::JoinGroupRequest,
+                 protocol::HeartbeatRequest, protocol::CommitOffsetsRequest,
+                 protocol::FetchCommittedOffsetsRequest, protocol::LeaveGroupRequest,
+                 protocol::DescribeGroupRequest, protocol::ServerStatusRequest>;
 
 struct RequestContext {
     Principal principal;
@@ -117,6 +119,9 @@ class Dispatcher {
     asio::awaitable<Result<protocol::EmptyResponse>> handle(protocol::DeleteTopicRequest& r,
                                                             Bytes& payload,
                                                             const RequestContext& context);
+    asio::awaitable<Result<protocol::TopicDescription>> handle(protocol::CreatePartitionsRequest& r,
+                                                               Bytes& payload,
+                                                               const RequestContext& context);
     asio::awaitable<Result<protocol::TopicDescription>> handle(protocol::AlterTopicConfigRequest& r,
                                                                Bytes& payload,
                                                                const RequestContext& context);

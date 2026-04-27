@@ -317,6 +317,31 @@ TEST_F(ServerTest, TopicAdministrationOverTheWire) {
               ErrorCode::unknown_topic);
 }
 
+TEST_F(ServerTest, PartitionsAreAddedOverTheWire) {
+    create_topic("orders", 1);
+    std::unique_ptr<TestClient> client = open_session();
+    ASSERT_TRUE(client);
+    const auto grown =
+        client->call(protocol::CreatePartitionsRequest{.name = "orders", .partitions = 3});
+    ASSERT_TRUE(grown.ok()) << grown.error().to_string();
+    ASSERT_EQ(grown->partitions.size(), 3U);
+    EXPECT_EQ(grown->partitions[2].index, 2U);
+    EXPECT_TRUE(client
+                    ->call(protocol::PublishRequest{
+                        .topic = "orders", .partition = 2, .batch = make_batch(0, {"x"})})
+                    .ok())
+        << "a new partition takes records as soon as the response arrives";
+    EXPECT_EQ(
+        client->call(protocol::CreatePartitionsRequest{.name = "orders", .partitions = 3}).code(),
+        ErrorCode::invalid_argument);
+    EXPECT_EQ(
+        client->call(protocol::CreatePartitionsRequest{.name = "missing", .partitions = 3}).code(),
+        ErrorCode::unknown_topic);
+    const auto listed = client->call(protocol::ListTopicsRequest{.prefix = "ord"});
+    ASSERT_TRUE(listed.ok());
+    EXPECT_EQ(listed->topics[0].partitions, 3U);
+}
+
 TEST_F(ServerTest, ConsumerGroupsOverTheWire) {
     create_topic("invoices", 2);
     std::unique_ptr<TestClient> first = open_session();

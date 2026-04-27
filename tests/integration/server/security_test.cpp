@@ -387,6 +387,28 @@ TEST_F(SecurityTest, AFetchQuotaSlowsAConsumerWithoutFailingIt) {
     EXPECT_GE(stats.fetches_cut, 7U);
 }
 
+TEST_F(SecurityTest, AddingPartitionsNeedsTopicAlter) {
+    start_secure_server();
+    {
+        std::unique_ptr<TestClient> admin = session_as("admin");
+        ASSERT_TRUE(admin);
+        ASSERT_TRUE(admin
+                        ->call(protocol::CreateTopicRequest{
+                            .name = "orders", .partitions = 1, .config = {}})
+                        .ok());
+        // topic_create and topic_delete do not include topic_alter.
+        EXPECT_EQ(admin->call(protocol::CreatePartitionsRequest{.name = "orders", .partitions = 2})
+                      .code(),
+                  ErrorCode::permission_denied);
+    }
+    std::unique_ptr<TestClient> producer = session_as("producer");
+    ASSERT_TRUE(producer);
+    EXPECT_EQ(
+        producer->call(protocol::CreatePartitionsRequest{.name = "orders", .partitions = 2}).code(),
+        ErrorCode::permission_denied);
+    EXPECT_EQ(broker_->describe_topic("orders")->partitions.size(), 1U) << "nothing was added";
+}
+
 TEST_F(SecurityTest, APrincipalIsLimitedInConnections) {
     server::ServerConfig config = test_config();
     config.quotas.max_connections_per_principal = 2;

@@ -98,7 +98,7 @@ principal, on topics, groups and the cluster, by exact name, by prefix
 | Request | Needs |
 | --- | --- |
 | CreateTopic, DeleteTopic | `topic_create`, `topic_delete` on the topic |
-| AlterTopicConfig | `topic_alter` on the topic |
+| AlterTopicConfig, CreatePartitions | `topic_alter` on the topic |
 | DescribeTopic, ListOffsets | `topic_describe` on the topic |
 | ListTopics | `cluster = list_topics`; only topics the principal may describe are listed |
 | Publish | `topic_publish` on the topic |

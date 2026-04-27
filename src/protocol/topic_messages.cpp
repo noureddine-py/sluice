@@ -147,6 +147,13 @@ Result<AlterTopicConfigRequest> read_alter(ByteReader& in) {
     return m;
 }
 
+Result<CreatePartitionsRequest> read_create_partitions(ByteReader& in) {
+    CreatePartitionsRequest m;
+    RIVET_ASSIGN_OR_RETURN(m.name, body::read_string(in, kMaxNameSize));
+    RIVET_ASSIGN_OR_RETURN(m.partitions, in.u32());
+    return m;
+}
+
 template <typename Request>
 Result<Request> read_named(ByteReader& in) {
     Request m;
@@ -252,6 +259,20 @@ void AlterTopicConfigRequest::encode(ByteWriter& out) const {
 
 Result<AlterTopicConfigRequest> AlterTopicConfigRequest::decode(ByteSpan body) {
     return body::decode_body<AlterTopicConfigRequest>(body, "AlterTopicConfig request", read_alter);
+}
+
+Status CreatePartitionsRequest::validate() const {
+    return check_name("topic name", name);
+}
+
+void CreatePartitionsRequest::encode(ByteWriter& out) const {
+    out.string16(name);
+    out.u32(partitions);
+}
+
+Result<CreatePartitionsRequest> CreatePartitionsRequest::decode(ByteSpan body) {
+    return body::decode_body<CreatePartitionsRequest>(body, "CreatePartitions request",
+                                                      read_create_partitions);
 }
 
 Status DeleteTopicRequest::validate() const {

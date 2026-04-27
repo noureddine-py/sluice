@@ -74,6 +74,8 @@ std::vector<Sample> valid_samples() {
                                                   .segment_bytes = 1U << 20U,
                                                   .segment_ms = 60'000,
                                                   .max_batch_bytes = 1024}}),
+        sample("grow to eight partitions",
+               CreatePartitionsRequest{.name = "orders", .partitions = 8}),
         sample("describe group", DescribeGroupRequest{.group = "billing"}),
         sample(
             "a group without members",
@@ -101,6 +103,9 @@ test::LimitTable limits() {
     const auto text = [](std::size_t n) { return std::string(n, 'x'); };
     table.add("AlterTopicConfig name", kMaxNameSize, [&](std::size_t n) {
         return AlterTopicConfigRequest{.name = text(n), .config = {}};
+    });
+    table.add("CreatePartitions name", kMaxNameSize, [&](std::size_t n) {
+        return CreatePartitionsRequest{.name = text(n), .partitions = 2};
     });
     table.add("DescribeGroup group", kMaxNameSize,
               [&](std::size_t n) { return DescribeGroupRequest{.group = text(n)}; });
@@ -172,6 +177,14 @@ TEST(AdminMessages, InvalidValuesAreRejectedOnBothSides) {
 TEST(AdminMessages, HostileListCountsAreRejectedWithoutAllocating) {
     // The positions list ends the body; the codec reads every list the same way.
     test::expect_hostile_counts_rejected({sample("positions", DescribeGroupResponse{})});
+}
+
+TEST(AdminMessages, CreatePartitionsLayout) {
+    Bytes body;
+    ByteWriter w(body);
+    CreatePartitionsRequest{.name = "t", .partitions = 9}.encode(w);
+    EXPECT_EQ(body, hex({0x01, 0x00, 't',            // name
+                         0x09, 0x00, 0x00, 0x00}));  // partitions
 }
 
 TEST(AdminMessages, DescribeGroupLayout) {

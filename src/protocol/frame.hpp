@@ -45,6 +45,7 @@ enum class MessageType : std::uint16_t {
     describe_topic = 12,
     list_topics = 13,
     alter_topic_config = 14,
+    create_partitions = 15,
 
     publish = 20,
     fetch = 21,

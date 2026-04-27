@@ -324,6 +324,13 @@ Rules:
    retired value stays reserved.
 7. A server supports a contiguous range of protocol versions. Dropping the
    oldest one is a breaking change and is listed in the release notes.
+8. **Until 0.1 is released**, version 1 is still being defined. It may gain
+   message types, but never fields in an existing body. A server built
+   before a type was added answers it with `unsupported` (rule 2), and no
+   client sends a type it does not know. InitProducer (23),
+   AlterTopicConfig (14), DescribeGroup (35) and CreatePartitions (15)
+   were added this way. From the 0.1 release on, version 1 is fixed, and
+   any change needs a new version.
 
 ## 10. Message types
 
@@ -340,6 +347,7 @@ Values are stable. Gaps are reserved for growth within each group.
 | 12 | DescribeTopic | client | No | Section 12.2 |
 | 13 | ListTopics | client | No | Section 12.2 |
 | 14 | AlterTopicConfig | client | No | Section 12.2 |
+| 15 | CreatePartitions | client | No | Section 12.2 |
 | 20 | Publish | client | No | Section 12.3 |
 | 21 | Fetch | client | No | Section 12.3 |
 | 22 | ListOffsets | client | No | Section 12.3 |
@@ -480,6 +488,14 @@ creation, are absent or equal to the current values; the resulting
 configuration passes the same range checks as at creation. The change is
 durable (journaled) before the response, and retention changes apply to the
 running partitions at once.
+
+**CreatePartitions (type 15).** Request: `name` (`name`), `partitions`
+(`u32`), the new partition count. Response: topic description, with every
+partition. Value rules, each failing with `invalid_argument`: `partitions`
+is larger than the current count and at most 1024. The growth is durable
+(journaled) before the response, and the new partitions take requests as
+soon as it arrives. Groups subscribed to the topic start a new generation
+(`delivery.md` §14).
 
 **DescribeTopic (type 12).** Request: `name` (`name`). Response: topic
 description.

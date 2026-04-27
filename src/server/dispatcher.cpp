@@ -86,6 +86,11 @@ Permission on_cluster(Operation operation) {
 Permissions required(const protocol::CreateTopicRequest& r) {
     return {on_topic(r.name, Operation::create)};
 }
+Permissions required(const protocol::CreatePartitionsRequest& r) {
+    // Growing a topic changes how keys map to partitions: a change to the
+    // topic, like its configuration.
+    return {on_topic(r.name, Operation::alter)};
+}
 Permissions required(const protocol::AlterTopicConfigRequest& r) {
     return {on_topic(r.name, Operation::alter)};
 }
@@ -212,6 +217,7 @@ bool Dispatcher::serves(MessageType type) noexcept {
     switch (type) {
         case MessageType::create_topic:
         case MessageType::alter_topic_config:
+        case MessageType::create_partitions:
         case MessageType::delete_topic:
         case MessageType::describe_topic:
         case MessageType::list_topics:
@@ -241,6 +247,8 @@ Result<Request> Dispatcher::decode(MessageType type, ByteSpan body) {
             return decode_as<protocol::CreateTopicRequest>(body);
         case MessageType::alter_topic_config:
             return decode_as<protocol::AlterTopicConfigRequest>(body);
+        case MessageType::create_partitions:
+            return decode_as<protocol::CreatePartitionsRequest>(body);
         case MessageType::delete_topic:
             return decode_as<protocol::DeleteTopicRequest>(body);
         case MessageType::describe_topic:
@@ -396,6 +404,13 @@ asio::awaitable<Result<protocol::TopicDescription>> Dispatcher::handle(
         const broker::TopicDescription altered,
         co_await broker_.update_topic_config(r.name, to_catalog(r.config, current.info.config)));
     co_return to_wire(altered);
+}
+
+asio::awaitable<Result<protocol::TopicDescription>> Dispatcher::handle(
+    protocol::CreatePartitionsRequest& r, Bytes& /*payload*/, const RequestContext& /*context*/) {
+    RIVET_ASSIGN_OR_CO_RETURN(const broker::TopicDescription grown,
+                              co_await broker_.add_partitions(r.name, r.partitions));
+    co_return to_wire(grown);
 }
 
 asio::awaitable<Result<protocol::EmptyResponse>> Dispatcher::handle(
