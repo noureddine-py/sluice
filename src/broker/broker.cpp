@@ -344,7 +344,7 @@ asio::awaitable<Status> Broker::delete_topic(std::string name) {
     RIVET_ASSIGN_OR_CO_RETURN(const TopicView view,
                               co_await on_pool(pool_, [this, &name]() -> Result<TopicView> {
                                   const std::scoped_lock admin(admin_mu_);
-                                  RIVET_ASSIGN_OR_RETURN(const TopicView current, find_view(name));
+                                  RIVET_ASSIGN_OR_RETURN(TopicView current, find_view(name));
                                   RIVET_TRY(catalog_->begin_delete_topic(name));
                                   // From here new operations see topic_deleted
                                   // (delivery.md section 14).
