@@ -8,11 +8,14 @@ rivet_add_gtest(rivet_operations_test
     cli_test.cpp
     export_test.cpp
     fixture.cpp
+    inspect_fields_test.cpp
+    inspect_test.cpp
     json_writer_test.cpp
     live_backup_test.cpp
     manifest_test.cpp
     repair_test.cpp
     verify_test.cpp
+    ../cli/support/json_reader.cpp
   LIBS rivet_operations rivet_broker rivet_test_support)
 target_compile_definitions(rivet_operations_test PRIVATE
   RIVET_ADMIN_PATH="$<TARGET_FILE:rivet-admin>")
