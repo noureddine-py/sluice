@@ -9,11 +9,14 @@
 //   rivet-admin restore BACKUP TARGET
 //   rivet-admin repair [--json] DATA_DIR
 //   rivet-admin repair --apply --quarantine DIR [--json] DATA_DIR
+//   rivet-admin inspect [--json] [--no-lock] [--as KIND] [--records] [--preview BYTES]
+//                       [--limit N] [--around POSITION] [--context BYTES] PATH
 //
 // Exit codes: 0 success (verify: no findings; repair: nothing left to do);
 // 1 the data directory or backup has findings, or an operation was refused
 // because of them (repair: a plan awaits --apply, or damage cannot be
-// repaired); 2 usage
+// repaired; inspect: the file is damaged or disagrees with what it
+// describes); 2 usage
 // error; 3 cannot open or operate (missing, not a data directory,
 // unsupported format, locked by rivetd, destination exists, I/O error).
 
@@ -29,6 +32,7 @@
 #include "base/clock.hpp"
 #include "io/file_system.hpp"
 #include "operations/backup.hpp"
+#include "operations/inspect.hpp"
 #include "operations/record_export.hpp"
 #include "operations/repair.hpp"
 #include "operations/verify.hpp"
@@ -51,6 +55,8 @@ constexpr std::string_view kUsage =
     "       rivet-admin restore BACKUP TARGET\n"
     "       rivet-admin repair [--json] DATA_DIR\n"
     "       rivet-admin repair --apply --quarantine DIR [--json] DATA_DIR\n"
+    "       rivet-admin inspect [--json] [--no-lock] [--as KIND] [--records] [--preview BYTES]\n"
+    "                           [--limit N] [--around POSITION] [--context BYTES] PATH\n"
     "       rivet-admin --version\n"
     "\n"
     "exit codes: 0 ok, 1 findings, 2 usage, 3 cannot open or operate\n";
@@ -324,6 +330,63 @@ int run_repair(const std::vector<std::string_view>& args) {
     return report->clean() ? kExitOk : kExitFindings;
 }
 
+int run_inspect(const std::vector<std::string_view>& args) {
+    std::string error;
+    const auto a = parse(args, {"--json", "--no-lock", "--records"},
+                         {"--as", "--preview", "--limit", "--around", "--context"}, error);
+    if (!a) {
+        return usage_error(error);
+    }
+    if (a->positionals.size() != 1) {
+        return usage_error("inspect takes one PATH");
+    }
+    ops::InspectOptions options{.take_lock = !a->flags.contains("--no-lock"),
+                                .records = a->flags.contains("--records")};
+    if (const auto it = a->options.find("--as"); it != a->options.end()) {
+        options.kind = ops::parse_inspect_kind(it->second);
+        if (!options.kind) {
+            return usage_error(
+                "--as takes segment, index, checkpoint, repair-intent, snapshot, "
+                "metadata-log or format");
+        }
+    }
+    const auto size_option = [&](std::string_view name, std::size_t& out) {
+        if (const auto it = a->options.find(name); it != a->options.end()) {
+            const auto v = parse_number<std::size_t>(it->second);
+            if (!v) {
+                return false;
+            }
+            out = *v;
+        }
+        return true;
+    };
+    if (!size_option("--preview", options.preview_bytes)) {
+        return usage_error("--preview takes a number of bytes");
+    }
+    if (!size_option("--limit", options.limit)) {
+        return usage_error("--limit takes a number");
+    }
+    if (!size_option("--context", options.context_bytes)) {
+        return usage_error("--context takes a number of bytes");
+    }
+    if (const auto it = a->options.find("--around"); it != a->options.end()) {
+        options.around = parse_number<std::uint64_t>(it->second);
+        if (!options.around) {
+            return usage_error("--around takes a byte position");
+        }
+    }
+    const auto report =
+        ops::inspect_path(rivet::io::posix_file_system(), a->positionals[0], options);
+    if (!report.ok()) {
+        return report.code() == rivet::ErrorCode::invalid_argument
+                   ? usage_error(report.error().message())
+                   : cannot_operate(report.error());
+    }
+    print(stdout,
+          a->flags.contains("--json") ? ops::render_json(*report) : ops::render_text(*report));
+    return report->clean() ? kExitOk : kExitFindings;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -355,6 +418,9 @@ int main(int argc, char** argv) {
     }
     if (command == "repair") {
         return run_repair(rest);
+    }
+    if (command == "inspect") {
+        return run_inspect(rest);
     }
     return usage_error("unknown command " + std::string(command));
 }

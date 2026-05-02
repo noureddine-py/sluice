@@ -131,6 +131,48 @@ TEST_F(AdminCliTest, VerifyExitCodesAndJson) {
         << "a directory without FORMAT";
 }
 
+TEST_F(AdminCliTest, InspectExitCodesAndJson) {
+    const fs::path segment = orders0() / storage::segment_file_name(0);
+    CommandResult r = run_admin({"inspect", segment.string()});
+    EXPECT_EQ(r.exit_code, kOk) << r.out << r.err;
+    EXPECT_THAT(r.out, StartsWith("rivet-admin inspect topics/1/0/" + storage::segment_file_name(0)
+                                  + ": segment\n"));
+    EXPECT_THAT(r.out, HasSubstr("result: well-formed and consistent"));
+
+    r = run_admin({"inspect", "--json", "--limit", "1", "--records", segment.string()});
+    EXPECT_EQ(r.exit_code, kOk);
+    EXPECT_THAT(r.out, StartsWith("{\"schema_version\":1,\"tool\":\"rivet-admin inspect\","));
+    EXPECT_THAT(r.out, HasSubstr("\"kind\":\"segment\",\"clean\":true,\"problems\":[]"));
+    EXPECT_THAT(r.out, HasSubstr("\"listing_truncated\":true"));
+
+    flip_byte(segment, 32 + 64 + 10);
+    r = run_admin({"inspect", "--around", "106", "--context", "8", segment.string()});
+    EXPECT_EQ(r.exit_code, kFindings) << r.out << r.err;
+    EXPECT_THAT(r.out, HasSubstr("around byte 106: inside a damaged range"));
+    EXPECT_THAT(r.out, HasSubstr("bytes [98, 114):"));
+    EXPECT_THAT(r.out, HasSubstr("are damaged: checksum"));
+
+    const std::string index = (orders0() / storage::index_file_name(0)).string();
+    for (const std::vector<std::string>& args :
+         std::vector<std::vector<std::string>>{{"inspect"},
+                                               {"inspect", segment.string(), index},
+                                               {"inspect", "--around", "x", segment.string()},
+                                               {"inspect", "--as", "bogus", segment.string()},
+                                               {"inspect", "--around", "40", index},
+                                               {"inspect", "--preview", "5000", segment.string()},
+                                               {"inspect", (orders0() / "stray.bin").string()}}) {
+        std::ofstream(orders0() / "stray.bin") << "x";
+        const CommandResult u = run_admin(args);
+        EXPECT_EQ(u.exit_code, kUsage) << ::testing::PrintToString(args) << "\n" << u.err;
+        EXPECT_THAT(u.err, HasSubstr("usage: rivet-admin"));
+    }
+    EXPECT_EQ(run_admin({"inspect", (orders0() / "missing.log").string()}).exit_code,
+              kCannotOperate);
+    r = run_admin({"inspect", "--as", "segment", (orders0() / "stray.bin").string()});
+    EXPECT_EQ(r.exit_code, kFindings) << "a one-byte segment is damaged";
+    EXPECT_THAT(r.out, HasSubstr("shorter than the 32-byte header"));
+}
+
 TEST_F(AdminCliTest, ExportWritesJsonLines) {
     const CommandResult r =
         run_admin({"export", "--topic", "orders", "--partition=1", "--from", "2", "--to=5", data_});
@@ -181,7 +223,8 @@ TEST_F(AdminCliTest, ToolsRefuseADirectoryLockedByAnotherProcess) {
              {"export", "--topic", "orders", data_},
              {"backup", data_, (tmp_ / "b").string()},
              {"repair", data_},
-             {"repair", "--apply", "--quarantine", (tmp_ / "q").string(), data_}}) {
+             {"repair", "--apply", "--quarantine", (tmp_ / "q").string(), data_},
+             {"inspect", (orders0() / storage::segment_file_name(0)).string()}}) {
         const CommandResult r = run_admin(args);
         EXPECT_EQ(r.exit_code, kCannotOperate) << args[0];
         EXPECT_THAT(r.err, HasSubstr(pid)) << args[0];
