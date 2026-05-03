@@ -173,6 +173,26 @@ TEST_F(AdminCliTest, InspectExitCodesAndJson) {
     EXPECT_THAT(r.out, HasSubstr("shorter than the 32-byte header"));
 }
 
+TEST_F(AdminCliTest, InfoExitCodesAndJson) {
+    CommandResult r = run_admin({"info", data_});
+    EXPECT_EQ(r.exit_code, kOk) << r.out << r.err;
+    EXPECT_THAT(r.out, HasSubstr("result: this build reads every version present"));
+    r = run_admin({"info", "--json", "--scan-batches", data_});
+    EXPECT_EQ(r.exit_code, kOk);
+    EXPECT_THAT(r.out, StartsWith("{\"schema_version\":1,\"tool\":\"rivet-admin info\""));
+    EXPECT_THAT(r.out, HasSubstr("\"compatible\":true"));
+
+    std::ofstream(root_ / "FORMAT", std::ios::trunc) << "rivet-data-directory 2\n";
+    r = run_admin({"info", data_});
+    EXPECT_EQ(r.exit_code, kFindings) << r.out;
+    EXPECT_THAT(r.out, HasSubstr("data directory (FORMAT) version 2"));
+
+    EXPECT_EQ(run_admin({"info"}).exit_code, kUsage);
+    EXPECT_EQ(run_admin({"info", "--bogus", data_}).exit_code, kUsage);
+    EXPECT_EQ(run_admin({"info", data_, data_}).exit_code, kUsage);
+    EXPECT_EQ(run_admin({"info", (tmp_ / "missing").string()}).exit_code, kCannotOperate);
+}
+
 TEST_F(AdminCliTest, ExportWritesJsonLines) {
     const CommandResult r =
         run_admin({"export", "--topic", "orders", "--partition=1", "--from", "2", "--to=5", data_});
@@ -224,7 +244,8 @@ TEST_F(AdminCliTest, ToolsRefuseADirectoryLockedByAnotherProcess) {
              {"backup", data_, (tmp_ / "b").string()},
              {"repair", data_},
              {"repair", "--apply", "--quarantine", (tmp_ / "q").string(), data_},
-             {"inspect", (orders0() / storage::segment_file_name(0)).string()}}) {
+             {"inspect", (orders0() / storage::segment_file_name(0)).string()},
+             {"info", data_}}) {
         const CommandResult r = run_admin(args);
         EXPECT_EQ(r.exit_code, kCannotOperate) << args[0];
         EXPECT_THAT(r.err, HasSubstr(pid)) << args[0];

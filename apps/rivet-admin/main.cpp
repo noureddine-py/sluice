@@ -11,12 +11,14 @@
 //   rivet-admin repair --apply --quarantine DIR [--json] DATA_DIR
 //   rivet-admin inspect [--json] [--no-lock] [--as KIND] [--records] [--preview BYTES]
 //                       [--limit N] [--around POSITION] [--context BYTES] PATH
+//   rivet-admin info [--json] [--no-lock] [--scan-batches] DATA_DIR
 //
 // Exit codes: 0 success (verify: no findings; repair: nothing left to do);
 // 1 the data directory or backup has findings, or an operation was refused
 // because of them (repair: a plan awaits --apply, or damage cannot be
 // repaired; inspect: the file is damaged or disagrees with what it
-// describes); 2 usage
+// describes; info: a format version present that this build cannot read);
+// 2 usage
 // error; 3 cannot open or operate (missing, not a data directory,
 // unsupported format, locked by rivetd, destination exists, I/O error).
 
@@ -32,6 +34,7 @@
 #include "base/clock.hpp"
 #include "io/file_system.hpp"
 #include "operations/backup.hpp"
+#include "operations/info.hpp"
 #include "operations/inspect.hpp"
 #include "operations/record_export.hpp"
 #include "operations/repair.hpp"
@@ -57,6 +60,7 @@ constexpr std::string_view kUsage =
     "       rivet-admin repair --apply --quarantine DIR [--json] DATA_DIR\n"
     "       rivet-admin inspect [--json] [--no-lock] [--as KIND] [--records] [--preview BYTES]\n"
     "                           [--limit N] [--around POSITION] [--context BYTES] PATH\n"
+    "       rivet-admin info [--json] [--no-lock] [--scan-batches] DATA_DIR\n"
     "       rivet-admin --version\n"
     "\n"
     "exit codes: 0 ok, 1 findings, 2 usage, 3 cannot open or operate\n";
@@ -387,6 +391,27 @@ int run_inspect(const std::vector<std::string_view>& args) {
     return report->clean() ? kExitOk : kExitFindings;
 }
 
+int run_info(const std::vector<std::string_view>& args) {
+    std::string error;
+    const auto a = parse(args, {"--json", "--no-lock", "--scan-batches"}, {}, error);
+    if (!a) {
+        return usage_error(error);
+    }
+    if (a->positionals.size() != 1) {
+        return usage_error("info takes one DATA_DIR");
+    }
+    const auto report =
+        ops::describe_data_directory(rivet::io::posix_file_system(), a->positionals[0],
+                                     {.take_lock = !a->flags.contains("--no-lock"),
+                                      .scan_batches = a->flags.contains("--scan-batches")});
+    if (!report.ok()) {
+        return cannot_operate(report.error());
+    }
+    print(stdout, a->flags.contains("--json") ? ops::render_json(*report, RIVET_VERSION)
+                                              : ops::render_text(*report, RIVET_VERSION));
+    return report->compatible() ? kExitOk : kExitFindings;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -421,6 +446,9 @@ int main(int argc, char** argv) {
     }
     if (command == "inspect") {
         return run_inspect(rest);
+    }
+    if (command == "info") {
+        return run_info(rest);
     }
     return usage_error("unknown command " + std::string(command));
 }

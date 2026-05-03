@@ -6,6 +6,7 @@ find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto GLOBAL)
 add_library(rivet_operations STATIC
   backup.cpp
   catalog_reader.cpp
+  info.cpp
   inspect.cpp
   inspect_fields.cpp
   inspect_render.cpp

@@ -8,6 +8,7 @@ rivet_add_gtest(rivet_operations_test
     cli_test.cpp
     export_test.cpp
     fixture.cpp
+    info_test.cpp
     inspect_fields_test.cpp
     inspect_test.cpp
     json_writer_test.cpp
