@@ -16,6 +16,9 @@
 #include "protocol/frame.hpp"
 #include "record/batch_builder.hpp"
 #include "storage/offset_index.hpp"
+#include "storage/recovery_checkpoint.hpp"
+#include "storage/repair_apply.hpp"
+#include "storage/segment_format.hpp"
 
 namespace {
 
@@ -209,6 +212,58 @@ void offset_index_seeds(SeedWriter& out) {
     out.write("offset_index", "empty", with(0, 32, 2, empty.encode(32)));
 }
 
+void inspect_fields_seeds(SeedWriter& out) {
+    // Prefix: one selector byte, 0 segment header, 1 index, 2 checkpoint,
+    // 3 repair intent, 4 snapshot; each kind whole and cut short.
+    const auto with = [](std::uint8_t selector, ByteSpan file) {
+        const Bytes prefix{static_cast<std::byte>(selector)};
+        return concat({prefix, file});
+    };
+    const auto cut = [](const Bytes& b, std::size_t n) { return ByteSpan(b).first(n); };
+    const Bytes header = storage::encode_segment_header({.base_offset = 52'311,
+                                                         .created_ms = 1'700'000'000'000,
+                                                         .flags = storage::kSegmentFlagFollowsGap});
+    out.write("inspect_fields", "segment-header", with(0, header));
+    out.write("inspect_fields", "segment-header-cut", with(0, cut(header, 13)));
+
+    storage::OffsetIndex index(100, 1);
+    index.on_batch(100, 32, 300, 1'000);
+    index.on_batch(110, 332, 300, 1'100);
+    const Bytes index_file = index.encode(632);
+    out.write("inspect_fields", "index", with(1, index_file));
+    out.write("inspect_fields", "index-cut", with(1, cut(index_file, index_file.size() - 5)));
+
+    const Bytes checkpoint = storage::encode_recovery_checkpoint(storage::RecoveryCheckpoint{
+        .base_offset = 100,
+        .durable_size = 632,
+        .next_offset = 120,
+        .index = {{.relative_offset = 0, .position = 32, .max_timestamp_ms = 1'000}},
+        .producers = {{.producer = {.producer_id = 9, .producer_epoch = 1, .base_sequence = 0},
+                       .base_offset = 110,
+                       .record_count = 10}}});
+    out.write("inspect_fields", "checkpoint", with(2, checkpoint));
+    out.write("inspect_fields", "checkpoint-cut", with(2, cut(checkpoint, 40)));
+
+    const Bytes intent = storage::encode_repair_intent(
+        storage::RepairIntent{.quarantine = "/q/1/0",
+                              .steps = {{.action = storage::RepairAction::quarantine,
+                                         .source = 100,
+                                         .target = 100,
+                                         .bytes = {.begin = 332, .end = 632},
+                                         .crc = 7},
+                                        {.action = storage::RepairAction::truncate,
+                                         .source = 100,
+                                         .target = 100,
+                                         .bytes = {.begin = 0, .end = 332}}}});
+    out.write("inspect_fields", "repair-intent", with(3, intent));
+    out.write("inspect_fields", "repair-intent-cut", with(3, cut(intent, intent.size() - 30)));
+
+    using namespace catalog;
+    const Bytes snapshot = encode_snapshot(Snapshot{.state = sample_state(), .applied_offset = 9});
+    out.write("inspect_fields", "snapshot", with(4, snapshot));
+    out.write("inspect_fields", "snapshot-cut", with(4, cut(snapshot, 30)));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -221,6 +276,7 @@ int main(int argc, char** argv) {
     record_batch_seeds(out);
     metadata_seeds(out);
     offset_index_seeds(out);
+    inspect_fields_seeds(out);
     std::cerr << "wrote " << out.count() << " seeds to " << argv[1] << '\n';
     return out.failed() ? 1 : 0;
 }

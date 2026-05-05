@@ -3,19 +3,22 @@
 # inputs named on its command line, so the seed corpus doubles as a test with
 # GCC as well.
 
-set(RIVET_FUZZ_TARGETS frame_decoder record_batch metadata_entry snapshot offset_index)
+set(RIVET_FUZZ_TARGETS frame_decoder record_batch metadata_entry snapshot offset_index
+    inspect_fields)
 set(rivet_fuzz_libs_frame_decoder rivet_protocol)
 set(rivet_fuzz_libs_record_batch rivet_record)
 set(rivet_fuzz_libs_metadata_entry rivet_catalog)
 set(rivet_fuzz_libs_snapshot rivet_catalog)
 set(rivet_fuzz_libs_offset_index rivet_storage)
+set(rivet_fuzz_libs_inspect_fields rivet_operations)
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
   set(rivet_libfuzzer ON)
   # Coverage feedback must come from the code under test, not only from the
   # harnesses. Every other target in this tree also carries the sanitizer
   # runtime, which provides the hooks this instrumentation calls.
-  foreach(lib rivet_base rivet_io rivet_record rivet_storage rivet_catalog rivet_protocol)
+  foreach(lib rivet_base rivet_io rivet_record rivet_storage rivet_catalog rivet_protocol
+          rivet_operations)
     target_compile_options(${lib} PRIVATE -fsanitize=fuzzer-no-link)
   endforeach()
 else()

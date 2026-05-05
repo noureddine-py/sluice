@@ -12,6 +12,7 @@ reports as a crash.
 | `metadata_entry` | a metadata-log entry | canonical re-encoding; applying to an empty and a populated state never crashes, a rejected entry changes nothing, the result survives a snapshot round trip |
 | `snapshot` | a catalog snapshot | decode, re-encode, decode gives the same state and applied offset; encoding is canonical |
 | `offset_index` | u64 base offset, u32 segment size, interval selector, then an index file | entries ordered and inside the segment; `floor()` finds each entry; re-encoding preserves the entries |
+| `inspect_fields` | byte 0 picks segment header, index, checkpoint, repair intent or snapshot header; rest is the file | `rivet-admin inspect`'s field readers never read past the input (a stop lies inside it, counts fit, listings stay within their limit); whenever the authoritative decoder accepts the file they read all of it, their checksums match and every field equals the decoder's; escaping stays bounded |
 
 ## Building
 
@@ -34,7 +35,7 @@ cmake --build build/fuzz-replay && ctest --test-dir build/fuzz-replay -L fuzz
 ## Seeds and regressions
 
 No corpus is checked in. `rivet_fuzz_seeds` (`fuzz/make_seeds.cpp`) writes
-23 small seeds (10–1454 bytes) into `<build>/fuzz/seeds/<target>/` with the
+33 small seeds (10–1454 bytes) into `<build>/fuzz/seeds/<target>/` with the
 real encoders, so the seeds follow the formats: valid inputs of every kind,
 plus a few deliberately broken ones (bad magic, a reserved flag, a truncated
 frame, a payload over the limit). The CTest fixture `fuzz_seed_corpus`
