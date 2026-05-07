@@ -63,6 +63,29 @@ and read the findings for the partition (`topics/<topic id>/<index>/…`):
 | error `sealed segment is damaged` / `header is damaged` | damage in an immutable segment | see below |
 | error `segment starts at offset X but the previous one ends at Y` | a segment file is missing | see below |
 
+**Look at the damage first.** A finding names a file and a byte position.
+`rivet-admin inspect` shows what is there without changing anything
+([rivet-admin.md](rivet-admin.md#inspect)):
+
+```sh
+rivet-admin inspect DATA_DIR/topics/<id>/<p>/<segment>.log              # every batch, damaged ranges
+rivet-admin inspect --around P DATA_DIR/topics/<id>/<p>/<segment>.log   # the batch or range at byte P
+rivet-admin inspect DATA_DIR/topics/<id>/<p>/<segment>.idx              # an index against its segment
+rivet-admin inspect DATA_DIR/topics/<id>/<p>/REPAIR                     # a pending repair, step by step
+```
+
+Some things to read off the output:
+
+* How many bytes are damaged, and whether valid batches follow them.
+* Which offsets the damaged range held: the last offset of the batch
+  before it, and the base offset of the batch after it.
+* Whether the damage is confined to one batch (a flipped byte: a checksum
+  mismatch with the next batch where expected) or runs through a range of
+  garbage (zeroed or overwritten blocks).
+
+That tells you what a repair would lose, before `repair` says it, and
+whether the device needs replacing.
+
 **Damage in the log itself.** Rivet never discards data in the middle of a
 log on its own. The options, in order of preference:
 
@@ -85,7 +108,8 @@ log on its own. The options, in order of preference:
 
 If `/readyz` reports `an interrupted repair is pending`, a `repair --apply`
 was stopped part-way: run the same command again to finish it (a plan shows
-the quarantine directory it recorded).
+the quarantine directory it recorded; `rivet-admin inspect .../REPAIR` lists
+which steps are done).
 
 Find the cause before reusing the device: check the kernel log and the
 device's error counters. Checksums detect damage; they do not prevent it.

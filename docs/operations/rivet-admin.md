@@ -1,9 +1,10 @@
 # rivet-admin
 
-`rivet-admin` inspects, exports, backs up, restores and repairs a data
-directory without a running server. Every command is read-only towards the
-data directory except `restore` (which only creates a new directory) and
-`repair --apply` (the one deliberately destructive command).
+`rivet-admin` checks, inspects, exports, backs up, restores and repairs a
+data directory without a running server, and reports which format versions
+it holds. Every command is read-only towards the data directory except
+`restore` (which only creates a new directory) and `repair --apply` (the one
+deliberately destructive command).
 
 ```
 rivet-admin verify [--json] [--no-lock] DATA_DIR
@@ -13,6 +14,9 @@ rivet-admin backup --verify BACKUP
 rivet-admin restore BACKUP TARGET
 rivet-admin repair [--json] DATA_DIR
 rivet-admin repair --apply --quarantine DIR [--json] DATA_DIR
+rivet-admin inspect [--json] [--no-lock] [--as KIND] [--records] [--preview BYTES]
+                    [--limit N] [--around POSITION] [--context BYTES] PATH
+rivet-admin info [--json] [--no-lock] [--scan-batches] DATA_DIR
 rivet-admin --version | --help
 ```
 
@@ -21,15 +25,15 @@ anything unknown is a usage error. Numbers are decimal.
 
 | Exit code | Meaning |
 | ---: | --- |
-| 0 | Success. For `verify` and `backup --verify`: nothing to report. For `repair`: nothing is left to do. |
-| 1 | Findings: the data directory or backup is damaged, or an operation was refused because of damage. Details on stdout (`verify`, `backup --verify`, `repair`) or stderr. For `repair`: a plan awaits `--apply`, a partition cannot be repaired, or applying failed. |
-| 2 | Usage error. |
+| 0 | Success. For `verify` and `backup --verify`: nothing to report. For `repair`: nothing is left to do. For `inspect`: the file decoded completely and agrees with what it describes. For `info`: this build reads every format version present. |
+| 1 | Findings: the data directory or backup is damaged, or an operation was refused because of damage. Details on stdout (`verify`, `backup --verify`, `repair`, `inspect`, `info`) or stderr. For `repair`: a plan awaits `--apply`, a partition cannot be repaired, or applying failed. For `inspect`: the file is damaged, disagrees with its segment, or is a pending repair. For `info`: a version this build cannot read is present. |
+| 2 | Usage error, including an `inspect` option that does not apply to the kind of file, and a file name whose kind `inspect` cannot tell without `--as`. |
 | 3 | Cannot open or operate: the path is missing or not a data directory, the data format is unsupported, the directory is locked by `rivetd`, the destination already exists, or an I/O error. |
 
 ## The lock
 
-`verify`, `export` and `backup` take a *shared* lock on the data directory's
-`LOCK`. It excludes `rivetd`'s exclusive lock, so the tools refuse to run
+`verify`, `export`, `backup`, `inspect` and `info` take a *shared* lock on
+the data directory's `LOCK`. It excludes `rivetd`'s exclusive lock, so the tools refuse to run
 while the server is up and the server cannot start while they read, but any
 number of tools may run at once:
 
@@ -37,7 +41,8 @@ number of tools may run at once:
 rivet-admin: unavailable: /var/lib/rivet/LOCK is locked by another process (pid 4182); stop rivetd first (or, for verify and export only, pass --no-lock ...)
 ```
 
-`--no-lock` (verify and export only) reads a live directory without the lock.
+`--no-lock` (verify, export, inspect and info) reads a live directory
+without the lock.
 The server may write while the files are read, so a torn tail or a short
 final batch can appear that a stopped server would not have; the report says
 the lock was not held. Backup never runs without the lock.
@@ -47,6 +52,11 @@ file at all. A directory whose `LOCK` does not exist has never been opened by
 `rivetd` (a fresh restore, for example); there is nothing to lock and the
 report notes it. A directory without `FORMAT` is refused before `LOCK` is
 looked at, so pointing the tool at the wrong path changes nothing.
+`inspect` and `info` take the lock whatever `FORMAT` says, so a directory
+of another layout version can still be looked at; `inspect` finds the data
+directory by walking up from the file to the nearest `FORMAT`, and a file
+outside any data directory (a copy, a quarantined range) is read without a
+lock.
 
 ## verify
 
@@ -236,3 +246,138 @@ One JSON object (`schema_version` 1):
 is the absolute directory and each repaired partition has an `outcome`
 (`steps_run`, `steps_already_done`, `bytes_quarantined`, `bytes_copied`);
 a partition whose repair failed has an `error` string.
+
+## inspect
+
+Shows one file of a data directory, structure by structure, to look at what
+`verify` found before choosing between a restore, `repair` and `export`
+(runbook: [corrupt segment or failed partition](runbooks.md#corrupt-segment-or-failed-partition)). The kind of file
+follows from its name; `--as segment|index|checkpoint|repair-intent|snapshot|metadata-log|format`
+gives it for a copy with another name. Nothing is written.
+
+| Path | Shows |
+| --- | --- |
+| `topics/<id>/<p>/<base>.log`, `meta/log/<base>.log` | The header (magic, version, flags with `follows_gap`, base offset, creation time, stored and computed checksum). Then every batch: byte position, length, first and last offset, record count, first and maximum timestamp, attributes, compression, producer id, epoch and base sequence, and CRC. `--records` adds the records, with keys and values escaped (printable ASCII kept, `\n`, `\t`, `\\`, `\xNN` otherwise) and cut to `--preview` bytes (default 64, at most 4096). |
+| `<base>.idx` | Header and entries with stored and computed checksums; the verdict of the decoder `rivetd` uses; whether every entry points at the start of a batch with the right offset and running maximum timestamp. |
+| `<base>.ckp` | The same for a recovery checkpoint, plus its durable size, next offset and producer batches checked against the segment, and whether it belongs to the partition's last segment (startup removes any other). |
+| `topics/<id>/<p>/REPAIR` | The quarantine directory and every recorded step, each `done`, `pending` or `blocked`, judged as `repair --apply` judges it when it resumes. |
+| `meta/snapshot` | Header, payload checksum, and the catalog it holds: next topic id, incarnation, topics with their configuration, committed positions. |
+| `meta/log` (the directory) | Every metadata-log entry decoded (`server_started`, `topic_created`, ...), and the first one replay would stop at. |
+| `FORMAT` | The marker against the one this build reads. |
+
+**Damage.** Every batch is checked as startup checks it: the header, the
+declared length against the file, the checksum, and the records. At the
+first batch that fails, the reason is recorded. The scan then resumes at the
+next checksum-valid batch, so damage is reported as byte ranges
+(`bytes [290, 549) are damaged: checksum: ...; valid batches follow`). A
+range that runs to the end of the file with nothing valid after it is what
+startup calls a torn tail when it is the active segment. For the other
+kinds, the fields are read one by one for as long as the bytes allow. When
+a file is cut short or inconsistent, the output says at which byte decoding
+stopped and why (`entry 3 of 9 needs 16 bytes at byte 80, but only 5
+remain`). The authoritative decoder's verdict is shown alongside.
+
+**Around a position.** `--around P` (segments) answers "what is at byte
+P", the question a `verify` finding raises: whether P is inside a valid
+batch, a damaged range, the header or past the end; the last valid batch
+before it and the first after it; and a hex dump of up to `--context`
+bytes (default 256, at most 4096) on each side, kept inside the batch or
+damaged range. Totals and damage still cover the whole file.
+
+**Bounds.** A segment is read a chunk at a time, holding at most one batch
+(64 MiB at most) in memory. `--limit N` (default 1000) caps the batches,
+records, entries or steps listed; the rest are still counted and checked.
+
+### inspect --json
+
+One JSON object (`schema_version` 1). The member named after the kind holds
+the body, and it is the only one present:
+
+```json
+{"schema_version":1,"tool":"rivet-admin inspect","path":"/var/lib/rivet/topics/1/0/00000000000000000000.log",
+ "data_dir":"/var/lib/rivet","relative":"topics/1/0/00000000000000000000.log","locked":true,
+ "kind":"segment","clean":false,"problems":["bytes [32, 288) are damaged: checksum: ...; valid batches follow"],
+ "segment":{...}}
+```
+
+`kind` is one of `segment`, `index`, `checkpoint`, `repair-intent`,
+`snapshot`, `metadata-log`, `format`. The body member is named `segment`,
+`index`, `checkpoint`, `repair_intent`, `snapshot`, `metadata_log` or
+`format`. `data_dir` is `null` for a file outside any data directory.
+`clean` is true exactly when `problems` is empty, which is also when the
+exit code is 0. Fields that cannot be known are `null`. Strings escape
+every byte outside printable ASCII. Shared shapes:
+
+* *stop* `{"position", "reason"}` or `null`: where field decoding stopped.
+* *batch* `{"position", "length", "base_offset", "last_offset",
+  "record_count", "first_timestamp_ms", "max_timestamp_ms", "attributes",
+  "compression", "producer": {"id", "epoch", "base_sequence"} | null,
+  "crc"}`. With `--records`, it also has `"records": [{"offset",
+  "timestamp_ms", "key_size" | null, "key", "value_size", "value",
+  "headers"}]` and `"records_problem"`.
+* *range* `{"begin", "end", "reason", "valid_batch_after"}`.
+* *agreement* `{"segment_present", "segment_size", "valid_end",
+  "problem"}`.
+
+| Body | Members |
+| --- | --- |
+| `segment` | `file_size`, `name_base_offset`; `header` {`complete`, `magic`, `version`, `flags`, `follows_gap`, `base_offset`, `created_ms`, `reserved`, `stored_crc`, `computed_crc`, `problem`, `stop`}; `batches`, `records`, `valid_bytes`, `first_offset`, `last_offset`; `listed` [batch], `listing_truncated`; `damage` [range]; `offset_jumps` [{`position`, `expected`, `found`}]; `scan_cut_short`; `around`: `null` or {`position`, `where` (`batch`, `damage`, `header`, `end`), `containing` batch, `damage` range, `before` batch, `after` batch, `dump` {`begin`, `end`, `hex`}} |
+| `index` | `file_size`, `name_base_offset`; `header` {`complete`, `magic`, `version`, `flags`, `base_offset`, `entry_count`, `segment_size`, `stored_header_crc`, `computed_header_crc`, `stored_entries_crc`, `computed_entries_crc`}; `entries_present`, `entries` [{`relative_offset`, `offset`, `position`, `max_timestamp_ms`}], `listing_truncated`, `first_non_monotonic`; `trailing_bytes`, `stop`, `verdict`, `agreement` |
+| `checkpoint` | `file_size`, `name_base_offset`; `header` {`complete`, `magic`, `version`, `flags`, `base_offset`, `durable_size`, `next_offset`}; `entry_count` and the entry members of `index`; `producer_count`, `producers_present`, `producers` [{`producer_id`, `epoch`, `base_sequence`, `base_offset`, `record_count`}]; `crc_present`, `stored_crc`, `computed_crc`, `trailing_bytes`, `stop`, `verdict`, `for_active_segment`, `agreement` |
+| `repair_intent` | `file_size`; `header` {`complete`, `magic`, `version`, `flags`}; `quarantine`; `step_count`, `steps_present`, `steps` [{`action`, `source`, `target`, `begin`, `end`, `header_flags`, `header_base_offset`, `header_created_ms`, `crc`, `description`, `status` (`done`, `pending`, `blocked`, or `null` when the intent does not decode), `note`}], `listing_truncated`; `done`, `pending`, `blocked`; `crc_present`, `stored_crc`, `computed_crc`, `trailing_bytes`, `stop`, `verdict` |
+| `snapshot` | `file_size`; `header` {`complete`, `magic`, `version`, `flags`, `applied_offset`, `payload_length`, `payload_present`, `stored_payload_crc`, `computed_payload_crc`}; `trailing_bytes`, `stop`, `verdict`; `state`: `null` or {`next_topic_id`, `incarnation`, `topic_count`, `position_count`, `topics` [{`id`, `name`, `partitions`, `state`, `durability`, `retention_ms`, `retention_bytes`, `segment_bytes`, `segment_ms`, `max_batch_bytes`, `created_ms`}], `positions` [{`group`, `topic_id`, `partition`, `offset`, `generation`, `metadata`, `commit_time_ms`}]} |
+| `metadata_log` | `segments`, `log_start_offset`, `log_end_offset`, `entries`; `listed` [{`offset`, `type`, `type_name`, `decodes`, `summary`}], `listing_truncated`; `first_undecodable` (an entry or `null`); `findings` [{`severity`, `path`, `position`, `message`}] |
+| `format` | `content`, `expected`, `matches` |
+
+`verdict` is `null` when the decoder `rivetd` uses accepts the file, and
+otherwise its message. `magic` is the four bytes as text. Checksums are
+unsigned integers.
+
+## info
+
+A compatibility report: every format version present in the data directory
+next to the versions this build reads. Run the rivet-admin of the release
+you are moving to, before an upgrade or a downgrade
+([compatibility.md](compatibility.md)). Exit 0 means its `rivetd` reads
+everything present. Exit 1 names each version it cannot read, with a count
+and the first file.
+
+```
+rivet-admin info /var/lib/rivet (this build: rivet-admin 0.1.0)
+  structure                     this build   present
+  data directory (FORMAT)       1            1 (1 file)
+  catalog snapshot              1            1 (1 file)
+  metadata-log entry            1-6          6 (15 entries)
+  segment                       1            1 (23 files)
+  record batch (metadata log)   1            1 (15 batches)
+  record batch (topic data)     1            not read; --scan-batches reads the header of every batch
+  index                         1            1 (17 files)
+  recovery checkpoint           1            1 (5 files)
+  repair intent                 1            none
+  read 47 files and 15 batch headers
+  result: this build reads every version present
+```
+
+It reads only version fields: `FORMAT`; the header of the snapshot and of
+every segment, index, checkpoint and `REPAIR` file; the header of every
+batch in the metadata log; and the type of every metadata-log entry.
+Batches in topic partitions are read only with `--scan-batches`, because
+that reads all the data. A file too short to hold a version, or without the
+structure's magic, is a note rather than a problem: it is damage, which
+`verify` explains.
+
+### info --json
+
+```json
+{"schema_version":1,"tool":"rivet-admin info","tool_version":"0.1.0","data_dir":"/var/lib/rivet",
+ "locked":true,"compatible":true,
+ "formats":[{"structure":"segment","unit":"file","readable":[1],"scanned":true,
+             "found":[{"version":1,"count":23,"first_path":"meta/log/00000000000000000021.log",
+                       "readable":true}],
+             "unreadable":0,"first_unreadable":null}],
+ "files_read":47,"batches_read":15,"problems":[],"notes":[]}
+```
+
+`formats` always lists the same nine structures in the order of the text
+report. For `metadata-log entry` the versions are entry types. `scanned` is
+false for topic batches without `--scan-batches`.

@@ -67,6 +67,21 @@ which it did is refused, as above, by any build that predates the entry type.
 4. Error codes and message types keep their numeric values forever; new ones
    take new values.
 
+## Checking a data directory against a release
+
+`rivet-admin info DATA_DIR` lists every format version present next to the
+versions the build running it reads ([rivet-admin.md](rivet-admin.md#info)).
+Run the `rivet-admin` of the release you are moving to:
+
+* exit 0: its `rivetd` reads everything present;
+* exit 1: the report names each version it cannot read, with a count and
+  the first file. Do not start that release on the directory.
+
+It reads headers and the metadata log, not topic data; `--scan-batches`
+also reads the header of every batch in topic data. Before a downgrade, this is how to
+see that the newer release has not written a structure the older one
+cannot read (rule 3 above).
+
 ## Upgrading a server, as of 0.1
 
 There is no prior release, so the procedure is the general one:
@@ -75,7 +90,9 @@ There is no prior release, so the procedure is the general one:
    ([backup-and-restore.md](backup-and-restore.md)).
 2. Stop `rivetd` (SIGTERM; it syncs `os-buffered` data and closes
    partitions).
-3. Install the new binary and run `rivetd --check-config` against the
-   existing configuration; unknown or renamed options fail here.
+3. Install the new binaries and run `rivetd --check-config` against the
+   existing configuration (unknown or renamed options fail here), and the
+   new `rivet-admin info DATA_DIR` (a format version it cannot read fails
+   here, before anything is opened for writing).
 4. Start `rivetd` and check `/readyz` and the startup log
    (`catalog_recovered`, `partitions_recovered`).
