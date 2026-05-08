@@ -52,6 +52,9 @@ struct RivetdOptions {
     // Extra configuration lines, appended to their [section] (e.g.
     // {"storage", "os_buffered_sync_interval = 20ms"}).
     std::vector<std::pair<std::string, std::string>> extra{};
+    // Environment variables for rivetd, set over the test's own (e.g.
+    // {"LD_PRELOAD", "..."}).
+    std::vector<std::pair<std::string, std::string>> environment{};
 };
 
 class RivetdProcess {

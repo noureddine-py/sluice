@@ -1,5 +1,6 @@
 #include "system/support/rivetd_process.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
@@ -13,6 +14,7 @@
 #include <poll.h>
 #include <regex>
 #include <sstream>
+#include <string_view>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -54,18 +56,48 @@ ExitStatus decode(int status) {
     return {.exited = false, .code = -1, .signal = WIFSIGNALED(status) ? WTERMSIG(status) : 0};
 }
 
-// fork + exec with stdout and stderr redirected to files. The child is
-// killed if the test process dies first.
+// The test's environment with `extra` set over it, as "NAME=value" strings.
+std::vector<std::string> environment_with(
+    const std::vector<std::pair<std::string, std::string>>& extra) {
+    std::vector<std::string> out;
+    for (char** e = environ; *e != nullptr; ++e) {
+        const std::string_view entry(*e);
+        const std::string_view name = entry.substr(0, entry.find('='));
+        if (std::none_of(extra.begin(), extra.end(),
+                         [&](const auto& kv) { return kv.first == name; })) {
+            out.emplace_back(entry);
+        }
+    }
+    for (const auto& [name, value] : extra) {
+        std::string entry = name;
+        entry += '=';
+        entry += value;
+        out.push_back(std::move(entry));
+    }
+    return out;
+}
+
+std::vector<char*> pointers(std::vector<std::string>& strings) {
+    std::vector<char*> out;
+    out.reserve(strings.size() + 1);
+    for (std::string& s : strings) {
+        out.push_back(s.data());
+    }
+    out.push_back(nullptr);
+    return out;
+}
+
+// fork + exec with stdout and stderr redirected to files and `environment`
+// set over the test's own. The child is killed if the test process dies
+// first. Everything the child needs is prepared before fork().
 int spawn(const std::string& binary, const std::vector<std::string>& args, const fs::path& out,
-          const fs::path& err) {
+          const fs::path& err,
+          const std::vector<std::pair<std::string, std::string>>& environment = {}) {
     std::vector<std::string> storage{binary};
     storage.insert(storage.end(), args.begin(), args.end());
-    std::vector<char*> argv;
-    argv.reserve(storage.size() + 1);
-    for (std::string& a : storage) {
-        argv.push_back(a.data());
-    }
-    argv.push_back(nullptr);
+    const std::vector<char*> argv = pointers(storage);
+    std::vector<std::string> env_storage = environment_with(environment);
+    const std::vector<char*> envp = pointers(env_storage);
     const pid_t parent = ::getpid();
     const pid_t pid = ::fork();
     if (pid == 0) {
@@ -80,7 +112,7 @@ int spawn(const std::string& binary, const std::vector<std::string>& args, const
             || ::dup2(err_fd, 2) < 0) {
             ::_exit(127);
         }
-        ::execv(argv[0], argv.data());
+        ::execve(argv[0], argv.data(), envp.data());
         ::_exit(127);
     }
     return pid;
@@ -245,7 +277,7 @@ RivetdProcess::RivetdProcess(const fs::path& workdir, const RivetdOptions& optio
     std::ofstream(config_) << text;
 
     pid_ = spawn(RIVETD_PATH, {"--config", config_.string(), "--ready-file", ready_.string()},
-                 workdir / std::format("rivetd-{}.stdout", n), stderr_);
+                 workdir / std::format("rivetd-{}.stdout", n), stderr_, options.environment);
     if (pid_ < 0) {
         ADD_FAILURE() << "fork failed";
         return;
