@@ -28,6 +28,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include <rivet/error.hpp>
@@ -61,6 +63,31 @@ struct RepairIntent {
 // "<segment file name>.<begin>-<end>".
 [[nodiscard]] std::filesystem::path quarantine_file(const std::filesystem::path& quarantine,
                                                     const RepairStep& step);
+
+// Whether one recorded step's effect is already present. This is the one
+// judgement both sides use: apply_partition_repair skips a done step,
+// stops at a blocked one with corrupt_data and `detail` as the reason,
+// and carries out a pending one; rivet-admin inspect reports the same.
+enum class RepairStepState : std::uint8_t {
+    done,     // its effect is present; applying again skips it
+    pending,  // not done yet
+    blocked,  // cannot complete as recorded: the files disagree with the intent
+};
+
+[[nodiscard]] std::string_view to_string(RepairStepState state) noexcept;
+
+struct RepairStepStatus {
+    RepairStepState state = RepairStepState::pending;
+    // Why a step is blocked, or what a pending one lacks; may be empty.
+    std::string detail{};
+};
+
+// `dir` is the partition directory and `quarantine` the intent's quarantine
+// directory. Reads only.
+[[nodiscard]] Result<RepairStepStatus> repair_step_status(io::FileSystem& fs,
+                                                          const std::filesystem::path& dir,
+                                                          const std::filesystem::path& quarantine,
+                                                          const RepairStep& step);
 
 struct RepairOutcome {
     std::size_t steps_run = 0;

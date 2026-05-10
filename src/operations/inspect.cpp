@@ -8,7 +8,6 @@
 #include <system_error>
 #include <tuple>
 
-#include "base/crc32c.hpp"
 #include "base/try.hpp"
 #include "catalog/data_directory.hpp"
 #include "catalog/metadata_codec.hpp"
@@ -31,7 +30,6 @@ constexpr std::uint64_t kMaxIndexBytes = 64ULL << 20U;
 constexpr std::uint64_t kMaxIntentBytes = 64ULL << 20U;
 constexpr std::uint64_t kMaxSnapshotBytes = 1ULL << 30U;
 constexpr std::uint64_t kMaxFormatBytes = 4096;
-constexpr std::size_t kCrcChunkBytes = 1U << 20U;
 
 std::string message_of(const Error& error) {
     return error.message();
@@ -583,137 +581,6 @@ Result<CheckpointReport> inspect_checkpoint(io::FileSystem& fs, const fs::path& 
 
 // ---------------------------------------------------------------- REPAIR
 
-Result<std::uint32_t> crc_of_range(const io::File& file, std::uint64_t begin, std::uint64_t end) {
-    std::uint32_t crc = 0;
-    Bytes buffer;
-    for (std::uint64_t at = begin; at < end;) {
-        const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(kCrcChunkBytes, end - at));
-        buffer.resize(n);
-        RIVET_TRY(io::read_exact(file, at, buffer, ErrorCode::io_error));
-        crc = crc32c_extend(crc, buffer);
-        at += n;
-    }
-    return crc;
-}
-
-// Whether `path` holds `expected_size` bytes whose checksum over [skip, size)
-// is `crc`; and if it exists at all.
-struct Holding {
-    bool exists = false;
-    bool matches = false;
-    std::uint64_t size = 0;
-};
-
-Result<Holding> holding(io::FileSystem& fs, const fs::path& path, std::uint64_t expected_size,
-                        std::uint64_t skip, std::uint32_t crc) {
-    Holding h;
-    RIVET_ASSIGN_OR_RETURN(h.exists, fs.exists(path));
-    if (!h.exists) {
-        return h;
-    }
-    RIVET_ASSIGN_OR_RETURN(const auto file, fs.open(path, io::OpenMode::read_only));
-    RIVET_ASSIGN_OR_RETURN(h.size, file->size());
-    if (h.size == expected_size) {
-        RIVET_ASSIGN_OR_RETURN(const std::uint32_t actual, crc_of_range(*file, skip, h.size));
-        h.matches = actual == crc;
-    }
-    return h;
-}
-
-Result<bool> header_is(io::FileSystem& fs, const fs::path& path, const Bytes& header) {
-    RIVET_ASSIGN_OR_RETURN(const auto file, fs.open(path, io::OpenMode::read_only));
-    RIVET_ASSIGN_OR_RETURN(const std::uint64_t size, file->size());
-    if (size < kSegmentHeaderSize) {
-        return false;
-    }
-    RIVET_ASSIGN_OR_RETURN(const Bytes current, read_range(*file, 0, kSegmentHeaderSize));
-    return current == header;
-}
-
-// The status of one recorded step, judged as rivet-admin repair --apply
-// judges it when resuming (src/storage/repair_apply.cpp): a step whose effect
-// is present is skipped.
-Result<std::pair<StepStatus, std::string>> step_status(io::FileSystem& fs, const fs::path& dir,
-                                                       const fs::path& quarantine,
-                                                       const storage::RepairStep& step) {
-    using storage::RepairAction;
-    const fs::path target = dir / storage::segment_file_name(step.target);
-    switch (step.action) {
-        case RepairAction::quarantine: {
-            const fs::path dest = storage::quarantine_file(quarantine, step);
-            RIVET_ASSIGN_OR_RETURN(const Holding h,
-                                   holding(fs, dest, step.bytes.size(), 0, step.crc));
-            if (h.matches) {
-                return std::pair{StepStatus::done, dest.string()};
-            }
-            return std::pair{StepStatus::pending,
-                             h.exists ? std::format("{} exists but does not hold the planned bytes",
-                                                    dest.string())
-                                      : std::format("{} does not exist yet", dest.string())};
-        }
-        case RepairAction::create_segment: {
-            const Bytes header = storage::encode_segment_header(step.header);
-            RIVET_ASSIGN_OR_RETURN(const Holding h,
-                                   holding(fs, target, kSegmentHeaderSize + step.bytes.size(),
-                                           kSegmentHeaderSize, step.crc));
-            if (h.matches) {
-                RIVET_ASSIGN_OR_RETURN(const bool same_header, header_is(fs, target, header));
-                if (same_header) {
-                    return std::pair{StepStatus::done, std::string()};
-                }
-            }
-            if (h.exists && step.source != step.target) {
-                return std::pair{StepStatus::blocked,
-                                 std::format("{} exists but is not the segment this step creates",
-                                             target.filename().string())};
-            }
-            return std::pair{StepStatus::pending, std::string()};
-        }
-        case RepairAction::rewrite_header: {
-            RIVET_ASSIGN_OR_RETURN(const bool exists, fs.exists(target));
-            if (!exists) {
-                return std::pair{StepStatus::blocked,
-                                 std::format("{} does not exist", target.filename().string())};
-            }
-            RIVET_ASSIGN_OR_RETURN(
-                const bool same,
-                header_is(fs, target, storage::encode_segment_header(step.header)));
-            return std::pair{same ? StepStatus::done : StepStatus::pending, std::string()};
-        }
-        case RepairAction::truncate: {
-            RIVET_ASSIGN_OR_RETURN(const bool exists, fs.exists(target));
-            if (!exists) {
-                return std::pair{StepStatus::blocked,
-                                 std::format("{} does not exist", target.filename().string())};
-            }
-            RIVET_ASSIGN_OR_RETURN(const std::uint64_t size, file_size_of(fs, target));
-            if (size == step.bytes.end) {
-                return std::pair{StepStatus::done, std::string()};
-            }
-            if (size < step.bytes.end) {
-                return std::pair{StepStatus::blocked,
-                                 std::format("{} is {} bytes, shorter than the {} the step keeps",
-                                             target.filename().string(), size, step.bytes.end)};
-            }
-            return std::pair{StepStatus::pending,
-                             std::format("{} is {} bytes", target.filename().string(), size)};
-        }
-        case RepairAction::remove_segment: {
-            RIVET_ASSIGN_OR_RETURN(const bool exists, fs.exists(target));
-            return std::pair{exists ? StepStatus::pending : StepStatus::done, std::string()};
-        }
-        case RepairAction::remove_index: {
-            RIVET_ASSIGN_OR_RETURN(const bool index,
-                                   fs.exists(dir / storage::index_file_name(step.target)));
-            RIVET_ASSIGN_OR_RETURN(const bool checkpoint,
-                                   fs.exists(dir / storage::checkpoint_file_name(step.target)));
-            return std::pair{index || checkpoint ? StepStatus::pending : StepStatus::done,
-                             std::string()};
-        }
-    }
-    return make_error(ErrorCode::internal, "unknown repair action");
-}
-
 Result<RepairIntentReport> inspect_repair_intent(io::FileSystem& fs, const fs::path& path,
                                                  const InspectOptions& options) {
     RepairIntentReport report;
@@ -737,9 +604,10 @@ Result<RepairIntentReport> inspect_repair_intent(io::FileSystem& fs, const fs::p
     }
     for (std::size_t i = 0; i < intent->steps.size(); ++i) {
         const storage::RepairStep& step = intent->steps[i];
-        RIVET_ASSIGN_OR_RETURN(const auto status,
-                               step_status(fs, path.parent_path(), intent->quarantine, step));
-        switch (status.first) {
+        RIVET_ASSIGN_OR_RETURN(
+            const storage::RepairStepStatus status,
+            storage::repair_step_status(fs, path.parent_path(), intent->quarantine, step));
+        switch (status.state) {
             case StepStatus::done:
                 ++report.done;
                 break;
@@ -753,8 +621,8 @@ Result<RepairIntentReport> inspect_repair_intent(io::FileSystem& fs, const fs::p
         if (i < report.fields.steps.size()) {
             report.steps.push_back({.fields = report.fields.steps[i],
                                     .description = storage::describe(step),
-                                    .status = status.first,
-                                    .note = status.second});
+                                    .status = status.state,
+                                    .note = status.detail});
         }
     }
     return report;
@@ -1118,18 +986,6 @@ std::optional<InspectKind> parse_inspect_kind(std::string_view name) noexcept {
         }
     }
     return std::nullopt;
-}
-
-std::string_view to_string(StepStatus status) noexcept {
-    switch (status) {
-        case StepStatus::done:
-            return "done";
-        case StepStatus::pending:
-            return "pending";
-        case StepStatus::blocked:
-            return "blocked";
-    }
-    return "unknown";
 }
 
 Result<fs::path> find_data_directory(io::FileSystem& fs, const fs::path& path) {

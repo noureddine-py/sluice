@@ -67,21 +67,43 @@ Result<std::uint32_t> crc_of(const io::File& file, ByteRange range) {
     return crc;
 }
 
-// Whether `path` holds exactly `expected_size` bytes with checksum `crc` over
-// [skip, size).
-Result<bool> holds(io::FileSystem& fs, const fs::path& path, std::uint64_t expected_size,
-                   std::uint64_t skip, std::uint32_t crc) {
-    RIVET_ASSIGN_OR_RETURN(const bool exists, fs.exists(path));
-    if (!exists) {
-        return false;
+// What `path` holds: whether it exists, and whether it is exactly
+// `expected_size` bytes with checksum `crc` over [skip, size).
+struct Holding {
+    bool exists = false;
+    bool matches = false;
+};
+
+Result<Holding> holding(io::FileSystem& fs, const fs::path& path, std::uint64_t expected_size,
+                        std::uint64_t skip, std::uint32_t crc) {
+    Holding h;
+    RIVET_ASSIGN_OR_RETURN(h.exists, fs.exists(path));
+    if (!h.exists) {
+        return h;
     }
     RIVET_ASSIGN_OR_RETURN(const auto file, fs.open(path, io::OpenMode::read_only));
     RIVET_ASSIGN_OR_RETURN(const std::uint64_t size, file->size());
-    if (size != expected_size) {
+    if (size == expected_size) {
+        RIVET_ASSIGN_OR_RETURN(const std::uint32_t actual, crc_of(*file, ByteRange{skip, size}));
+        h.matches = actual == crc;
+    }
+    return h;
+}
+
+// Whether `path` starts with exactly `header`.
+Result<bool> header_is(io::FileSystem& fs, const fs::path& path, const Bytes& header) {
+    RIVET_ASSIGN_OR_RETURN(const auto file, fs.open(path, io::OpenMode::read_only));
+    RIVET_ASSIGN_OR_RETURN(const std::uint64_t size, file->size());
+    if (size < kSegmentHeaderSize) {
         return false;
     }
-    RIVET_ASSIGN_OR_RETURN(const std::uint32_t actual, crc_of(*file, ByteRange{skip, size}));
-    return actual == crc;
+    Bytes current(kSegmentHeaderSize);
+    RIVET_TRY(io::read_exact(*file, 0, current, ErrorCode::io_error));
+    return current == header;
+}
+
+RepairStepStatus status(RepairStepState state, std::string detail = {}) {
+    return RepairStepStatus{.state = state, .detail = std::move(detail)};
 }
 
 // Creates `path` and any missing parents, syncing each parent whose entries
@@ -102,14 +124,120 @@ Status create_directories(io::FileSystem& fs, const fs::path& path) {
     return {};
 }
 
+}  // namespace
+
+std::string_view to_string(RepairStepState state) noexcept {
+    switch (state) {
+        case RepairStepState::done:
+            return "done";
+        case RepairStepState::pending:
+            return "pending";
+        case RepairStepState::blocked:
+            return "blocked";
+    }
+    return "unknown";
+}
+
+Result<RepairStepStatus> repair_step_status(io::FileSystem& fs, const fs::path& dir,
+                                            const fs::path& quarantine, const RepairStep& step) {
+    const fs::path target = dir / segment_file_name(step.target);
+    const std::string name = target.filename().string();
+    switch (step.action) {
+        case RepairAction::quarantine: {
+            const fs::path dest = quarantine_file(quarantine, step);
+            RIVET_ASSIGN_OR_RETURN(const Holding h,
+                                   holding(fs, dest, step.bytes.size(), 0, step.crc));
+            if (h.matches) {
+                return status(RepairStepState::done);
+            }
+            return status(RepairStepState::pending,
+                          h.exists ? std::format("{} exists but does not hold the planned bytes",
+                                                 dest.string())
+                                   : std::format("{} does not exist yet", dest.string()));
+        }
+        case RepairAction::create_segment: {
+            // A complete target has exactly this header followed by the
+            // planned bytes.
+            RIVET_ASSIGN_OR_RETURN(const Holding h,
+                                   holding(fs, target, kSegmentHeaderSize + step.bytes.size(),
+                                           kSegmentHeaderSize, step.crc));
+            if (h.matches) {
+                RIVET_ASSIGN_OR_RETURN(const bool same,
+                                       header_is(fs, target, encode_segment_header(step.header)));
+                if (same) {
+                    return status(RepairStepState::done);
+                }
+            }
+            if (h.exists && step.source != step.target) {
+                // Planning checked that no segment had this name, and a
+                // created file appears only by rename, complete.
+                return status(
+                    RepairStepState::blocked,
+                    std::format("{} exists but is not the segment this step creates", name));
+            }
+            return status(RepairStepState::pending);
+        }
+        case RepairAction::rewrite_header: {
+            RIVET_ASSIGN_OR_RETURN(const bool exists, fs.exists(target));
+            if (!exists) {
+                return status(RepairStepState::blocked, std::format("{} does not exist", name));
+            }
+            RIVET_ASSIGN_OR_RETURN(const bool same,
+                                   header_is(fs, target, encode_segment_header(step.header)));
+            return status(same ? RepairStepState::done : RepairStepState::pending);
+        }
+        case RepairAction::truncate: {
+            RIVET_ASSIGN_OR_RETURN(const bool exists, fs.exists(target));
+            if (!exists) {
+                return status(RepairStepState::blocked, std::format("{} does not exist", name));
+            }
+            RIVET_ASSIGN_OR_RETURN(const auto file, fs.open(target, io::OpenMode::read_only));
+            RIVET_ASSIGN_OR_RETURN(const std::uint64_t size, file->size());
+            if (size == step.bytes.end) {
+                return status(RepairStepState::done);
+            }
+            if (size < step.bytes.end) {
+                return status(RepairStepState::blocked,
+                              std::format("{} is {} bytes, shorter than the {} the step keeps",
+                                          name, size, step.bytes.end));
+            }
+            return status(RepairStepState::pending, std::format("{} is {} bytes", name, size));
+        }
+        case RepairAction::remove_segment: {
+            RIVET_ASSIGN_OR_RETURN(const bool exists, fs.exists(target));
+            return status(exists ? RepairStepState::pending : RepairStepState::done);
+        }
+        case RepairAction::remove_index: {
+            RIVET_ASSIGN_OR_RETURN(const bool index, fs.exists(dir / index_file_name(step.target)));
+            RIVET_ASSIGN_OR_RETURN(const bool checkpoint,
+                                   fs.exists(dir / checkpoint_file_name(step.target)));
+            return status(index || checkpoint ? RepairStepState::pending : RepairStepState::done);
+        }
+    }
+    return make_error(ErrorCode::internal, "unknown repair action");
+}
+
+namespace {
+
 class Applier {
   public:
     Applier(io::FileSystem& fs, fs::path dir, fs::path quarantine)
         : fs_(fs), dir_(std::move(dir)), quarantine_(std::move(quarantine)) {}
 
     Status run(const RepairStep& step) {
-        RIVET_ASSIGN_OR_RETURN(const bool ran, dispatch(step));
-        ++(ran ? outcome_.steps_run : outcome_.steps_already_done);
+        RIVET_ASSIGN_OR_RETURN(const RepairStepStatus s,
+                               repair_step_status(fs_, dir_, quarantine_, step));
+        switch (s.state) {
+            case RepairStepState::done:
+                ++outcome_.steps_already_done;
+                return {};
+            case RepairStepState::blocked:
+                return make_error(kCorrupt, "cannot {}: {}", describe(step), s.detail);
+            case RepairStepState::pending:
+                break;
+        }
+        RIVET_TRY(perform(step));
+        ++outcome_.steps_run;
         return {};
     }
 
@@ -120,7 +248,8 @@ class Applier {
         return dir_ / segment_file_name(base);
     }
 
-    Result<bool> dispatch(const RepairStep& step) {
+    // Carries out a step that repair_step_status judged pending.
+    Status perform(const RepairStep& step) {
         switch (step.action) {
             case RepairAction::quarantine:
                 return quarantine(step);
@@ -132,23 +261,15 @@ class Applier {
                 return truncate(step);
             case RepairAction::remove_segment:
                 return remove_if_present(segment(step.target));
-            case RepairAction::remove_index: {
-                RIVET_ASSIGN_OR_RETURN(const bool index,
-                                       remove_if_present(dir_ / index_file_name(step.target)));
-                RIVET_ASSIGN_OR_RETURN(const bool checkpoint,
-                                       remove_if_present(dir_ / checkpoint_file_name(step.target)));
-                return index || checkpoint;
-            }
+            case RepairAction::remove_index:
+                RIVET_TRY(remove_if_present(dir_ / index_file_name(step.target)));
+                return remove_if_present(dir_ / checkpoint_file_name(step.target));
         }
         return make_error(ErrorCode::internal, "unknown repair action");
     }
 
-    Result<bool> quarantine(const RepairStep& step) {
+    Status quarantine(const RepairStep& step) {
         const fs::path dest = quarantine_file(quarantine_, step);
-        RIVET_ASSIGN_OR_RETURN(const bool done, holds(fs_, dest, step.bytes.size(), 0, step.crc));
-        if (done) {
-            return false;
-        }
         fs::path tmp = dest;
         tmp += ".tmp";
         {
@@ -163,35 +284,12 @@ class Applier {
         // Durable before any later step can destroy the source bytes.
         RIVET_TRY(fs_.sync_directory(quarantine_));
         outcome_.bytes_quarantined += step.bytes.size();
-        return true;
+        return {};
     }
 
-    Result<bool> create_segment(const RepairStep& step) {
+    Status create_segment(const RepairStep& step) {
         const fs::path dest = segment(step.target);
         const Bytes header = encode_segment_header(step.header);
-        // A complete target has exactly this header followed by the planned
-        // bytes.
-        RIVET_ASSIGN_OR_RETURN(const bool exists, fs_.exists(dest));
-        if (exists) {
-            RIVET_ASSIGN_OR_RETURN(const bool complete,
-                                   holds(fs_, dest, kSegmentHeaderSize + step.bytes.size(),
-                                         kSegmentHeaderSize, step.crc));
-            if (complete) {
-                RIVET_ASSIGN_OR_RETURN(const auto file, fs_.open(dest, io::OpenMode::read_only));
-                Bytes current(kSegmentHeaderSize);
-                RIVET_TRY(io::read_exact(*file, 0, current, ErrorCode::io_error));
-                if (current == header) {
-                    return false;
-                }
-            }
-            if (step.source != step.target) {
-                // Planning checked that no segment had this name, and a
-                // created file appears only by rename, complete.
-                return make_error(kCorrupt,
-                                  "{} exists but is not the segment the repair creates there",
-                                  dest.string());
-            }
-        }
         fs::path tmp = dest;
         tmp += ".tmp";
         {
@@ -208,47 +306,27 @@ class Applier {
         RIVET_TRY(fs_.rename(tmp, dest));
         RIVET_TRY(fs_.sync_directory(dir_));
         outcome_.bytes_copied += step.bytes.size();
-        return true;
+        return {};
     }
 
-    Result<bool> rewrite_header(const RepairStep& step) {
-        const Bytes header = encode_segment_header(step.header);
+    Status rewrite_header(const RepairStep& step) {
         RIVET_ASSIGN_OR_RETURN(auto file, fs_.open(segment(step.target), io::OpenMode::read_write));
-        Bytes current(kSegmentHeaderSize);
-        RIVET_ASSIGN_OR_RETURN(const std::uint64_t size, file->size());
-        if (size >= kSegmentHeaderSize) {
-            RIVET_TRY(io::read_exact(*file, 0, current, ErrorCode::io_error));
-            if (current == header) {
-                return false;
-            }
-        }
-        RIVET_TRY(file->write_at(0, header));
-        RIVET_TRY(file->sync());
-        return true;
+        RIVET_TRY(file->write_at(0, encode_segment_header(step.header)));
+        return file->sync();
     }
 
-    Result<bool> truncate(const RepairStep& step) {
+    Status truncate(const RepairStep& step) {
         RIVET_ASSIGN_OR_RETURN(auto file, fs_.open(segment(step.target), io::OpenMode::read_write));
-        RIVET_ASSIGN_OR_RETURN(const std::uint64_t size, file->size());
-        if (size == step.bytes.end) {
-            return false;
-        }
-        if (size < step.bytes.end) {
-            return make_error(kCorrupt, "{} is {} bytes, shorter than the {} the repair keeps",
-                              file->path().string(), size, step.bytes.end);
-        }
         RIVET_TRY(file->truncate(step.bytes.end));
-        RIVET_TRY(file->sync());
-        return true;
+        return file->sync();
     }
 
-    Result<bool> remove_if_present(const fs::path& path) {
+    Status remove_if_present(const fs::path& path) {
         RIVET_ASSIGN_OR_RETURN(const bool exists, fs_.exists(path));
         if (!exists) {
-            return false;
+            return {};
         }
-        RIVET_TRY(fs_.remove_file(path));
-        return true;
+        return fs_.remove_file(path);
     }
 
     io::FileSystem& fs_;

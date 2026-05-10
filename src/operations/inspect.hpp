@@ -45,6 +45,7 @@
 #include "operations/inspect_fields.hpp"
 #include "operations/log_reader.hpp"
 #include "record/batch_format.hpp"
+#include "storage/repair_apply.hpp"
 
 namespace rivet::operations {
 
@@ -198,13 +199,9 @@ struct CheckpointReport {
 
 // ---- REPAIR ----
 
-enum class StepStatus : std::uint8_t {
-    done,     // its effect is present; applying again would skip it
-    pending,  // not done yet
-    blocked,  // cannot complete as recorded (named in `note`)
-};
-
-[[nodiscard]] std::string_view to_string(StepStatus status) noexcept;
+// The judgement repair --apply makes when resuming (storage/repair_apply.hpp),
+// so the two cannot disagree. A blocked step's reason is in `note`.
+using StepStatus = storage::RepairStepState;
 
 struct RepairStepReport {
     RepairStepFields fields{};

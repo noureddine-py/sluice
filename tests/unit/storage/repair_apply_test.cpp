@@ -198,6 +198,47 @@ TEST_F(RepairApplyTest, MidLogCorruptionInTheActiveSegment) {
               without(range(0, end), batches[1].base_offset, batches[1].next_offset()));
 }
 
+// The judgement apply and rivet-admin inspect share: every planned step is
+// pending before the repair and done after it, and a step the files can no
+// longer satisfy is blocked with its reason.
+TEST_F(RepairApplyTest, StepStatusIsPendingBeforeApplyDoneAfterAndBlockedWhenImpossible) {
+    fill(30);
+    top_up_active(3);
+    const std::uint64_t active = bases().back();
+    const auto batches = batches_of(segment(active));
+    ASSERT_GE(batches.size(), 3U);
+    flip(segment(active), batches[1].position + 30);
+    const PartitionRepairPlan p = plan();
+    ASSERT_FALSE(p.steps.empty());
+    for (const RepairStep& step : p.steps) {
+        const auto status = repair_step_status(fs_, dir_, quarantine_, step);
+        ASSERT_TRUE(status.ok()) << status.error().to_string();
+        EXPECT_EQ(status->state, RepairStepState::pending) << describe(step);
+    }
+
+    const auto truncation = std::ranges::find(p.steps, RepairAction::truncate, &RepairStep::action);
+    ASSERT_NE(truncation, p.steps.end()) << "mid-log damage in the active segment truncates it";
+    {
+        // A target already shorter than what the step keeps.
+        const Bytes whole = read_bytes(segment(truncation->target));
+        write_bytes(segment(truncation->target), ByteSpan(whole).first(truncation->bytes.end - 1));
+        const auto blocked = repair_step_status(fs_, dir_, quarantine_, *truncation);
+        ASSERT_TRUE(blocked.ok());
+        EXPECT_EQ(blocked->state, RepairStepState::blocked);
+        EXPECT_NE(blocked->detail.find("shorter than"), std::string::npos) << blocked->detail;
+        write_bytes(segment(truncation->target), whole);
+    }
+
+    const Result<RepairOutcome> outcome = apply_partition_repair(fs_, dir_, p, quarantine_);
+    ASSERT_TRUE(outcome.ok()) << outcome.error().to_string();
+    for (const RepairStep& step : p.steps) {
+        const auto status = repair_step_status(fs_, dir_, quarantine_, step);
+        ASSERT_TRUE(status.ok()) << status.error().to_string();
+        EXPECT_EQ(status->state, RepairStepState::done) << describe(step);
+    }
+    EXPECT_EQ(to_string(RepairStepState::blocked), "blocked");
+}
+
 TEST_F(RepairApplyTest, JunkBeforeTheFirstBatchReplacesTheFileInPlace) {
     fill(30);
     const std::uint64_t victim = bases()[1];
