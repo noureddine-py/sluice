@@ -158,6 +158,14 @@ Status PartitionLog::recover(PartitionRecovery& recovery) {
                                      .position = kSegmentHeaderSize,
                                      .next_offset = active->base_offset()};
         }
+        // os_buffered: the recovered tail beyond the known-durable prefix was
+        // written by the previous process but may never have been synced. It
+        // is already visible, so it must be synced within
+        // os_buffered_sync_interval like any other write (delivery.md
+        // section 4), and only a sync lets the durable extent, and with it
+        // the recovery checkpoint, cover it. Without this a repeated crash
+        // rescans an ever longer tail.
+        unsynced_ = active->size_bytes() > durable_.position;
         if (active_rec.truncated_bytes > 0) {
             recovery.truncated_bytes += active_rec.truncated_bytes;
             recovery.notes.push_back(std::format("truncated {} bytes from active segment {}: {}",

@@ -33,10 +33,13 @@ acknowledged records damaged in place (the residual risk recorded in §8).
    active segment: what the last successful sync covered, the header of a
    newly rolled segment, or, after recovery, the whole segment in `fsync`
    mode (recovery syncs it) and the checkpointed prefix in `os-buffered`
-   mode. A checkpoint never claims more.
+   mode. In `os-buffered` mode the recovered tail then counts as unsynced,
+   so the next background sync makes it durable. A checkpoint never claims
+   more.
 3. **Startup with a valid checkpoint** resumes the index from the
    checkpoint, scans the durable prefix from its last index entry (at most
-   one index interval), which must end exactly at `durable_size` with the
+   one index interval, or the batch that entry points at if that is longer),
+   which must end exactly at `durable_size` with the
    recorded offset, and then scans the tail as before, applying the
    torn-tail rule only there. Producer state is the checkpoint's batches
    followed by the tail's.
@@ -57,9 +60,10 @@ acknowledged records damaged in place (the residual risk recorded in §8).
 
 ## Consequences
 
-* After a clean shutdown, startup scans at most one index interval of each
-  active segment instead of all of it; after a crash, one index interval
-  plus whatever was appended since the last checkpoint.
+* After a clean shutdown, startup scans at most one index interval or one
+  batch, whichever is larger, of each active segment instead of all of it.
+  After a crash it also scans whatever was appended since the last
+  checkpoint.
 * Within the checkpointed prefix, startup no longer verifies every batch
   checksum before index entry `n - 1`. This is the policy already applied
   to sealed segments: the fetch path verifies every batch it serves (and
@@ -70,3 +74,28 @@ acknowledged records damaged in place (the residual risk recorded in §8).
   residual risk in delivery contract §8 shrinks to the records written
   since the last checkpoint.
 * A checkpoint write costs two `fsync`s per partition per 8 MiB appended.
+
+## Amendment (2026-11-16)
+
+Noureddine Mermoune's crash-recovery benchmark (`rivet-bench recovery --stop kill`,
+`docs/benchmarks/results.md`) measured two departures from the text above,
+which has been corrected.
+
+* **The bound after a clean shutdown was understated.** Recovery resumes at
+  the checkpoint's last index entry and verifies the batch it points at, so
+  that a checkpoint the log no longer matches is detected. With batches
+  larger than the 4 KiB index interval, that entry is the last batch's
+  start, and the scan is that whole batch: 0.25 MiB in the benchmark, up
+  to `max_batch_bytes` (4 MiB by default). The re-verification is kept;
+  the bound is now stated as one index interval or one batch, whichever is
+  larger. The same holds for sealed segments resumed from their index.
+* **Repeated crashes of an `os-buffered` partition rescanned a growing
+  tail.** Recovery set the durable extent to the checkpointed prefix but
+  did not mark the recovered tail unsynced. The background sync therefore
+  skipped it, the durable extent stayed at the prefix, and no checkpoint
+  could cover the tail until the next append. A second crash scanned
+  32.86 MiB where 16 MiB had been appended. The same gap left a recovered,
+  already visible tail unsynced past `os_buffered_sync_interval`. Recovery
+  now marks such a tail unsynced (decision 2), and
+  `CheckpointRecoveryTest.ARecoveredOsBufferedTailIsSyncedAndCheckpointedBeforeTheNextCrash`
+  covers it.

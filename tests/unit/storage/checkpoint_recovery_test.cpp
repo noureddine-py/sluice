@@ -278,6 +278,58 @@ TEST_F(CheckpointRecoveryTest, ProducerStateComesFromTheCheckpointAndTheTail) {
     EXPECT_EQ(rec.producer_batches, expected);
 }
 
+// Found by Noureddine Mermoune's crash-recovery benchmark: an os_buffered partition
+// recovered after a crash never marked its recovered tail unsynced, so the
+// tail was not synced, the durable extent did not grow and no checkpoint
+// covered it until the next append; a second crash rescanned all of it.
+TEST_F(CheckpointRecoveryTest, ARecoveredOsBufferedTailIsSyncedAndCheckpointedBeforeTheNextCrash) {
+    config_.durability = Durability::os_buffered;
+    {
+        auto log = open();
+        append(*log, 100);
+        ASSERT_TRUE(log->write_checkpoint({}).ok());
+        append(*log, 50);  // after the checkpoint
+    }  // a crash: nothing closed
+    const std::uint64_t size = fs::file_size(active_file());
+    {
+        PartitionRecovery rec;
+        auto log = open(&rec);
+        ASSERT_TRUE(rec.checkpoint_used);
+        EXPECT_LT(log->durable_extent().position, size) << "only the checkpoint is known durable";
+        EXPECT_TRUE(log->has_unsynced_data()) << "the recovered tail awaits a sync";
+        ASSERT_TRUE(log->sync().ok());
+        EXPECT_EQ(log->durable_extent().position, size);
+        EXPECT_EQ(log->durable_extent().next_offset, 300U);
+        EXPECT_FALSE(log->has_unsynced_data());
+        ASSERT_TRUE(log->write_checkpoint({}).ok());
+    }  // a second crash
+    PartitionRecovery rec;
+    auto log = open(&rec);
+    EXPECT_TRUE(rec.checkpoint_used);
+    const auto b = batches();
+    EXPECT_LE(rec.active_scanned_bytes, b.back().second + 512U)
+        << "the second recovery resumes at the end: at most the last batch or one index interval";
+    EXPECT_EQ(read_all(*log).size(), 300U);
+}
+
+TEST_F(CheckpointRecoveryTest, AnOsBufferedTailWithoutACheckpointAwaitsItsSync) {
+    config_.durability = Durability::os_buffered;
+    {
+        auto log = open();
+        append(*log, 10);
+    }
+    auto log = open();
+    EXPECT_EQ(log->durable_extent().position, kSegmentHeaderSize);
+    EXPECT_TRUE(log->has_unsynced_data());
+    ASSERT_TRUE(log->sync().ok());
+    EXPECT_EQ(log->durable_extent().position, fs::file_size(active_file()));
+    // An empty recovered partition has nothing to sync.
+    test::TempDir empty;
+    { auto fresh = open(nullptr, empty.path()); }
+    auto reopened = open(nullptr, empty.path());
+    EXPECT_FALSE(reopened->has_unsynced_data());
+}
+
 TEST_F(CheckpointRecoveryTest, OnlySyncedBytesAreDurable) {
     config_.durability = Durability::os_buffered;
     auto log = open();

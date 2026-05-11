@@ -193,11 +193,12 @@ it, like any other torn tail.
 **Check.** The `partitions_recovered` log line: `opened`, `from_checkpoint`
 (partitions whose active segment was recovered from its recovery
 checkpoint) and `active_bytes_scanned` (bytes of active segments read and
-checksummed). Sealed segments cost at most one index interval each. An
-active segment costs one index interval when its checkpoint is current (a
-clean shutdown writes one) and, after a crash, also everything appended
-since its last checkpoint, at most `storage.recovery_checkpoint_bytes`
-(8 MiB by default) plus one maintenance interval of appends.
+checksummed). Sealed segments cost at most one index interval or one batch
+each, whichever is larger. An active segment costs the same when its
+checkpoint is current (a clean shutdown writes one). After a crash it also
+costs everything appended since its last checkpoint: at most
+`storage.recovery_checkpoint_bytes` (8 MiB by default) plus one maintenance
+interval of appends.
 
 **Do.** If `from_checkpoint` is well below `opened` after a clean shutdown,
 look for `rivet_storage_recovery_checkpoint_failures_total` > 0: checkpoints
