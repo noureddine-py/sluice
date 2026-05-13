@@ -98,10 +98,25 @@ struct RetentionParams {
 [[nodiscard]] Status run_retention(const Target& target, const Timing& timing,
                                    const RetentionParams& params, const Report& report);
 
+// How each measured startup is preceded.
+enum class StopMode : std::uint8_t {
+    clean,  // SIGTERM: rivetd closes its partitions and writes their checkpoints
+    kill,   // SIGKILL after the checkpoint settles and a tail is appended past it
+};
+
 // Recovery needs to start rivetd itself on prepared data directories.
 struct RecoveryParams {
     std::vector<std::uint64_t> log_mib{0, 64, 256};
     std::uint64_t segment_mib = 64;
+    StopMode stop = StopMode::clean;
+    // storage.recovery_checkpoint_bytes for rivetd; rivetd's default when
+    // empty, 0 disables checkpoints.
+    std::optional<std::uint64_t> checkpoint_bytes{};
+    // Kill: bytes of records appended after the checkpoint settled, just
+    // before the SIGKILL.
+    std::uint64_t tail_kib = 1024;
+    // Delete every *.idx before each start, so sealed segments are rebuilt.
+    bool rebuild_indexes = false;
     std::filesystem::path rivetd;
     std::filesystem::path work_dir;
 };

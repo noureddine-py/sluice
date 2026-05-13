@@ -172,7 +172,7 @@ single sample.
 | `e2e` | Producer-to-consumer latency: SDK `Producer` (`--linger-ms`) to an SDK group `Consumer`. Each record carries its intended send time, and latency runs from that time to `poll()` returning it | open (`--rate` records/s) | RSS, CPU, sync counters |
 | `slow-consumer` | Backpressure. Producers publish flat out while a consumer fetches at `--consume-rate`, so its lag grows, and `--stalled-readers` connections pipeline `--stalled-requests` 1 MiB fetches each and never read their sockets | n/a (one run, a time series every 250 ms) | `rivet_outbound_queued_bytes`, RSS before the stalled readers and throughout |
 | `retention` | Size retention (`--retention-bytes`, `--segment-bytes`) removing segments while `--readers` readers fetch. A reader that falls behind the log start resets to it, and every fetch is checked to be contiguous | closed | `rivet_retention_segments_removed_total`, RSS, CPU |
-| `recovery` | Time from `fork()` of `rivetd` to its ready file, on prepared data directories of `--log-mib` MiB in `--segment-mib` segments, with the offset indexes present and with them deleted (rebuilt at startup) | n/a | — |
+| `recovery` | Time from `fork()` of `rivetd` to its ready file, after a clean stop or a SIGKILL (`--stop`), on a partition holding `--log-mib` MiB in `--segment-mib` segments, with recovery checkpoints at `--checkpoint-bytes` (`storage.recovery_checkpoint_bytes`; rivetd's default when omitted, 0 disables them), optionally with the offset indexes deleted (`--rebuild-indexes`) | n/a | `active_bytes_scanned` and `from_checkpoint` from rivetd's `partitions_recovered` log line; the active segment's size and its checkpoint's durable size as the start found them |
 
 Notes:
 
@@ -185,10 +185,27 @@ Notes:
   (`bench/stalled_reader.cpp`), because the SDK always reads its
   responses. They work only against a plaintext server that does not
   require authentication.
-* **Recovery data.** Each recovery data directory is written once,
-  through `rivetd`, with 1 KiB records in 256-record batches on an
-  os-buffered topic, then stopped with SIGTERM. Startup is measured
-  `--repetitions` times per state, each time on the same directory.
+* **Recovery.** Each data directory is prepared once, through `rivetd`,
+  with 1 KiB records in 256-record batches (256 KiB, the SDK producer's
+  default batch size) on one os-buffered partition. `rivetd` runs with
+  `storage.maintenance_interval = 1s` and `log.level = info`. Each
+  repetition then stops the server and times the next start:
+  * `--stop clean` sends SIGTERM. The partition closes and writes its
+    checkpoint, so startup should resume at the checkpoint's last index
+    entry.
+  * `--stop kill` first waits 3 s for the checkpoint to settle: an
+    os-buffered sync (every 1 s) makes the appended bytes durable, and the
+    next maintenance pass writes a checkpoint if the durable extent grew
+    by the checkpoint interval since the last one. It then appends
+    `--tail-kib` more (default 1 MiB), at full speed, and sends SIGKILL
+    at once. The kill therefore lands `--tail-kib` past the last
+    checkpoint, plus whatever earlier tails no checkpoint has covered yet,
+    or past nothing when no checkpoint exists.
+  Before each start the tool reads the active segment and its
+  checkpoint, and records the size of the segment, the checkpoint's
+  durable size and the bytes after it. After the start it records what
+  rivetd says it scanned. Those byte counts do not depend on the
+  machine's load; the startup times do.
 
 ## What the numbers do not include, and other caveats
 

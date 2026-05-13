@@ -48,10 +48,17 @@ add fetch-c1-p1 "fetch --consumers 1 --partitions 1"
 add e2e-fsync-1000 "e2e --rate 1000"
 add e2e-fsync-5000 "e2e --rate 5000"
 add e2e-os-buffered-5000 "e2e --rate 5000 --durability os-buffered"
-# Backpressure, retention under readers, recovery.
+# Backpressure, retention under readers.
 add slow-consumer "slow-consumer --duration 20"
 add retention "retention"
-add recovery "recovery --log-mib 0,64,256,1024"
+# Recovery after a clean stop and after SIGKILL, with checkpoints at
+# rivetd's default and disabled; then a kill with more appended after the
+# checkpoint than the checkpoint interval.
+add recovery-clean "recovery --log-mib 0,64,256,1024 --stop clean"
+add recovery-kill "recovery --log-mib 0,64,256,1024 --stop kill"
+add recovery-clean-no-checkpoints "recovery --log-mib 0,64,256,1024 --stop clean --checkpoint-bytes 0"
+add recovery-kill-no-checkpoints "recovery --log-mib 0,64,256,1024 --stop kill --checkpoint-bytes 0"
+add recovery-kill-16mib-tail "recovery --log-mib 1024 --stop kill --tail-kib 16384"
 
 if [[ $# -gt 0 ]]; then
   for name in "$@"; do

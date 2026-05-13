@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <condition_variable>
 #include <csignal>
 #include <cstring>
 #include <deque>
 #include <format>
+#include <fstream>
 #include <future>
 #include <mutex>
 #include <numeric>
@@ -20,8 +22,11 @@
 #include "base/try.hpp"
 #include "environment.hpp"
 #include "histogram.hpp"
+#include "io/file_system.hpp"
 #include "server.hpp"
 #include "stalled_reader.hpp"
+#include "storage/recovery_checkpoint.hpp"
+#include "storage/segment.hpp"
 
 namespace rivet::bench {
 namespace {
@@ -1036,88 +1041,262 @@ Status run_retention(const Target& target, const Timing& timing, const Retention
 
 // ---------------------------------------------------------------- recovery
 
+namespace {
+
+// What rivetd logs once its partitions are open (event=partitions_recovered).
+struct RecoveryLogLine {
+    std::optional<std::uint64_t> opened{};
+    std::optional<std::uint64_t> from_checkpoint{};
+    std::optional<std::uint64_t> active_bytes_scanned{};
+};
+
+std::optional<std::uint64_t> logfmt_number(std::string_view line, std::string_view key) {
+    const std::string needle = " " + std::string(key) + "=";
+    const auto at = line.find(needle);
+    if (at == std::string_view::npos) {
+        return std::nullopt;
+    }
+    std::uint64_t v = 0;
+    const char* begin = line.data() + at + needle.size();
+    const char* end = line.data() + line.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, v);
+    return ec == std::errc() && ptr != begin ? std::optional(v) : std::nullopt;
+}
+
+RecoveryLogLine recovery_log_line(const fs::path& log) {
+    std::ifstream in(log);
+    RecoveryLogLine out;
+    for (std::string line; std::getline(in, line);) {
+        if (line.find(" event=partitions_recovered") != std::string::npos) {
+            out = {.opened = logfmt_number(line, "opened"),
+                   .from_checkpoint = logfmt_number(line, "from_checkpoint"),
+                   .active_bytes_scanned = logfmt_number(line, "active_bytes_scanned")};
+        }
+    }
+    return out;
+}
+
+// The partition's segments as the next startup finds them.
+struct ActiveState {
+    std::uint64_t log_bytes = 0;  // every segment
+    std::size_t segments = 0;
+    std::uint64_t active_bytes = 0;  // the last segment
+    std::optional<std::uint64_t> checkpoint_durable{};
+    std::string checkpoint_problem{};  // why an existing checkpoint is not valid
+};
+
+Result<ActiveState> active_state(const fs::path& dir) {
+    ActiveState state;
+    std::optional<std::uint64_t> active;
+    for (const auto& e : fs::directory_iterator(dir)) {
+        if (const auto base = storage::parse_segment_file_name(e.path().filename().string())) {
+            state.log_bytes += e.file_size();
+            ++state.segments;
+            active = std::max(active.value_or(*base), *base);
+        }
+    }
+    if (!active.has_value()) {
+        return state;
+    }
+    state.active_bytes = fs::file_size(dir / storage::segment_file_name(*active));
+    const fs::path ckp = dir / storage::checkpoint_file_name(*active);
+    if (!fs::exists(ckp)) {
+        return state;
+    }
+    RIVET_ASSIGN_OR_RETURN(const Bytes bytes, io::read_file(io::posix_file_system(), ckp,
+                                                            storage::kMaxCheckpointBytes));
+    const Result<storage::RecoveryCheckpoint> decoded =
+        storage::decode_recovery_checkpoint(bytes, *active);
+    if (decoded.ok()) {
+        state.checkpoint_durable = decoded->durable_size;
+    } else {
+        state.checkpoint_problem = decoded.error().message();
+    }
+    return state;
+}
+
+// Publishes `bytes` of 1 KiB records in batches of 256.
+Status append(Client& client, std::uint64_t bytes, std::uint64_t seed) {
+    constexpr std::uint64_t kRecord = 1024;
+    constexpr std::uint64_t kPerBatch = 256;
+    const std::string value = payload(kRecord, seed);
+    for (std::uint64_t written = 0; written < bytes;) {
+        const std::uint64_t n = std::min(kPerBatch, (bytes - written + kRecord - 1) / kRecord);
+        const std::vector<Record> batch(n, Record{.value = value});
+        if (const auto r = client.publish("bench-recovery", 0, batch); !r.ok()) {
+            return r.error();
+        }
+        written += n * kRecord;
+    }
+    return {};
+}
+
+// Long enough for an os-buffered sync (1 s) and then a maintenance pass
+// (kRecoveryMaintenance) to write the checkpoint the durable extent calls for.
+constexpr auto kSettle = std::chrono::seconds(3);
+constexpr std::string_view kRecoveryMaintenance = "1s";
+
+std::string mib_text(std::uint64_t bytes) {
+    return std::format("{:.2f} MiB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+}
+
+}  // namespace
+
 Status run_recovery(const Timing& timing, const RecoveryParams& params, const Report& report) {
     JsonWriter& w = *report.json;
+    const bool kill = params.stop == StopMode::kill;
+    const bool checkpoints = !params.checkpoint_bytes.has_value() || *params.checkpoint_bytes > 0;
     for (const std::uint64_t mib : params.log_mib) {
         const fs::path data = params.work_dir / std::format("recovery-{}mib", mib);
         std::error_code ignored;
         fs::remove_all(data, ignored);
-        std::uint64_t log_bytes = 0;
-        std::size_t segments = 0;
-        {
-            RIVET_ASSIGN_OR_RETURN(auto server,
-                                   SpawnedServer::start({.rivetd = params.rivetd, .data_dir = data},
-                                                        std::chrono::seconds(60)));
-            if (mib > 0) {
-                Target target;
-                target.client.port = server->port();
-                RIVET_ASSIGN_OR_RETURN(Client client, Client::connect(target.client));
-                RIVET_ASSIGN_OR_RETURN(
-                    const auto created,
-                    client.create_topic("bench-recovery", 1,
-                                        TopicSettings{.durability = Durability::os_buffered,
-                                                      .segment_bytes = params.segment_mib << 20U}));
-                (void)created;
-                const std::vector<Record> batch(256, Record{.value = payload(1024, timing.seed)});
-                for (std::uint64_t written = 0; written < (mib << 20U);
-                     written += std::uint64_t{256} * 1024) {
-                    const auto r = client.publish("bench-recovery", 0, batch);
-                    if (!r.ok()) {
-                        return with_context(r.error(), "preparing the recovery data directory");
+        SpawnOptions spawn{.rivetd = params.rivetd, .data_dir = data};
+        spawn.settings["log"]["level"] = "info";  // for event=partitions_recovered
+        spawn.settings["storage"]["maintenance_interval"] = std::string(kRecoveryMaintenance);
+        if (params.checkpoint_bytes) {
+            spawn.settings["storage"]["recovery_checkpoint_bytes"] =
+                std::to_string(*params.checkpoint_bytes);
+        }
+
+        // Prepare: one os-buffered partition holding `mib` MiB of 1 KiB records.
+        RIVET_ASSIGN_OR_RETURN(auto server, SpawnedServer::start(spawn, std::chrono::seconds(60)));
+        ClientOptions options;
+        options.port = server->port();
+        RIVET_ASSIGN_OR_RETURN(Client client, Client::connect(options));
+        RIVET_ASSIGN_OR_RETURN(
+            const auto created,
+            client.create_topic("bench-recovery", 1,
+                                TopicSettings{.durability = Durability::os_buffered,
+                                              .segment_bytes = params.segment_mib << 20U}));
+        const fs::path partition = data / "topics" / std::to_string(created.topic_id) / "0";
+        if (Status written = append(client, mib << 20U, timing.seed); !written.ok()) {
+            return with_context(written.error(), "preparing the recovery data directory");
+        }
+        spawn.create_data_dir = false;
+
+        w.begin_object();
+        w.key("workload").string("recovery");
+        w.key("parameters").begin_object();
+        w.key("log_mib").number(mib);
+        w.key("segment_mib").number(params.segment_mib);
+        w.key("stop").string(kill ? "kill" : "clean");
+        w.key("recovery_checkpoint_bytes");
+        if (params.checkpoint_bytes) {
+            w.number(*params.checkpoint_bytes);
+        } else {
+            w.string("rivetd default");
+        }
+        if (kill) {
+            w.key("tail_kib").number(params.tail_kib);
+            w.key("settle_ms")
+                .number(static_cast<std::uint64_t>(std::chrono::milliseconds(kSettle).count()));
+        }
+        w.key("maintenance_interval").string(kRecoveryMaintenance);
+        w.key("indexes").string(params.rebuild_indexes ? "deleted before each start (rebuilt)"
+                                                       : "present");
+        w.end_object();
+        w.key("repetitions").begin_array();
+        std::vector<double> times;
+        std::vector<double> scanned;
+        ActiveState last;
+        RecoveryLogLine last_line;
+        for (int rep = 0; rep < timing.repetitions; ++rep) {
+            if (kill) {
+                if (checkpoints) {
+                    std::this_thread::sleep_for(kSettle);
+                }
+                if (Status tail = append(client, params.tail_kib << 10U, timing.seed + 1);
+                    !tail.ok()) {
+                    return with_context(tail.error(), "appending the tail before the kill");
+                }
+                client.close();
+                RIVET_ASSIGN_OR_RETURN(const int killed,
+                                       server->stop(SIGKILL, std::chrono::seconds(30)));
+                (void)killed;
+            } else {
+                client.close();
+                if (Status stopped = server->stop_cleanly(std::chrono::seconds(60));
+                    !stopped.ok()) {
+                    return with_context(stopped.error(), "stopping rivetd cleanly");
+                }
+            }
+            RIVET_ASSIGN_OR_RETURN(const ActiveState state, active_state(partition));
+            if (params.rebuild_indexes) {
+                for (const auto& e : fs::directory_iterator(partition)) {
+                    if (e.path().extension() == ".idx") {
+                        fs::remove(e.path(), ignored);
                     }
                 }
             }
-            if (const Status stopped = server->stop_cleanly(std::chrono::seconds(60));
-                !stopped.ok()) {
-                return with_context(stopped.error(), "preparing " + data.string());
-            }
-        }
-        for (const auto& e : fs::recursive_directory_iterator(data / "topics")) {
-            if (e.path().extension() == ".log") {
-                log_bytes += e.file_size();
-                ++segments;
-            }
-        }
-        for (const bool rebuild : {false, true}) {
+            server.reset();
+            RIVET_ASSIGN_OR_RETURN(server, SpawnedServer::start(spawn, std::chrono::seconds(120)));
+            const double ms = duration<double, std::milli>(server->startup_time()).count();
+            const RecoveryLogLine line = recovery_log_line(server->log_path());
+            times.push_back(ms);
+            scanned.push_back(static_cast<double>(line.active_bytes_scanned.value_or(0)));
             w.begin_object();
-            w.key("workload").string("recovery");
-            w.key("parameters").begin_object();
-            w.key("log_mib").number(mib);
-            w.key("log_bytes_on_disk").number(log_bytes);
-            w.key("segments").number(std::uint64_t{segments});
-            w.key("segment_mib").number(params.segment_mib);
-            w.key("indexes").string(rebuild ? "deleted before each start (rebuilt)" : "present");
-            w.end_object();
-            w.key("startup_to_ready_ms").begin_array();
-            std::vector<double> times;
-            for (int rep = 0; rep < timing.repetitions; ++rep) {
-                if (rebuild) {
-                    for (const auto& e : fs::recursive_directory_iterator(data / "topics")) {
-                        if (e.path().extension() == ".idx") {
-                            fs::remove(e.path(), ignored);
-                        }
-                    }
-                }
-                RIVET_ASSIGN_OR_RETURN(
-                    auto server,
-                    SpawnedServer::start(
-                        {.rivetd = params.rivetd, .data_dir = data, .create_data_dir = false},
-                        std::chrono::seconds(120)));
-                const double ms = duration<double, std::milli>(server->startup_time()).count();
-                times.push_back(ms);
-                w.real(ms);
-                RIVET_TRY(server->stop_cleanly(std::chrono::seconds(60)));
+            w.key("startup_to_ready_ms").real(ms);
+            w.key("log_bytes_on_disk").number(state.log_bytes);
+            w.key("segments").number(std::uint64_t{state.segments});
+            w.key("active_segment_bytes").number(state.active_bytes);
+            w.key("checkpoint_durable_size");
+            if (state.checkpoint_durable) {
+                w.number(*state.checkpoint_durable);
+            } else {
+                w.null();
             }
-            w.end_array();
-            write_stats(w, "summary_ms", times);
+            w.key("checkpoint_problem");
+            if (state.checkpoint_problem.empty()) {
+                w.null();
+            } else {
+                w.string(state.checkpoint_problem);
+            }
+            w.key("bytes_after_checkpoint")
+                .number(state.active_bytes
+                        - state.checkpoint_durable.value_or(std::min<std::uint64_t>(
+                            state.active_bytes, storage::kSegmentHeaderSize)));
+            const auto json_optional = [&](std::string_view key,
+                                           const std::optional<std::uint64_t>& v) {
+                w.key(key);
+                if (v) {
+                    w.number(*v);
+                } else {
+                    w.null();
+                }
+            };
+            json_optional("partitions_opened", line.opened);
+            json_optional("from_checkpoint", line.from_checkpoint);
+            json_optional("active_bytes_scanned", line.active_bytes_scanned);
             w.end_object();
-            const Stats s = stats_of(times);
-            *report.summary += std::format(
-                "recovery {:>5} MiB ({} segments, indexes {}): startup to ready {:.1f} ms (sd "
-                "{:.1f}, "
-                "min {:.1f}, max {:.1f})\n",
-                mib, segments, rebuild ? "rebuilt" : "present", s.mean, s.stddev, s.min, s.max);
+            last = state;
+            last_line = line;
+            options.port = server->port();
+            RIVET_ASSIGN_OR_RETURN(client, Client::connect(options));
         }
+        w.end_array();
+        write_stats(w, "summary_ms", times);
+        write_stats(w, "active_bytes_scanned", scanned);
+        w.end_object();
+        client.close();
+        RIVET_TRY(server->stop_cleanly(std::chrono::seconds(60)));
+
+        const Stats s = stats_of(times);
+        const Stats b = stats_of(scanned);
+        *report.summary += std::format(
+            "recovery {:>5} MiB, {}, checkpoints {}: startup {:.1f} ms (sd {:.1f}, min {:.1f}, "
+            "max {:.1f}); active segment {}, after its checkpoint {}, scanned {} (max {}), "
+            "from a checkpoint {}\n",
+            mib, kill ? std::format("kill after {} KiB", params.tail_kib) : std::string("clean"),
+            !params.checkpoint_bytes ? std::string("default")
+            : checkpoints            ? std::to_string(*params.checkpoint_bytes)
+                                     : std::string("off"),
+            s.mean, s.stddev, s.min, s.max, mib_text(last.active_bytes),
+            last.checkpoint_durable ? mib_text(last.active_bytes - *last.checkpoint_durable)
+                                    : std::string("no checkpoint"),
+            mib_text(static_cast<std::uint64_t>(b.mean)),
+            mib_text(static_cast<std::uint64_t>(b.max)),
+            last_line.from_checkpoint ? std::to_string(*last_line.from_checkpoint)
+                                      : std::string("?"));
     }
     return {};
 }

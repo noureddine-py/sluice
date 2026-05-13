@@ -43,6 +43,8 @@ class SpawnedServer {
     [[nodiscard]] pid_t pid() const noexcept { return pid_; }
     // From fork() until the ready file existed.
     [[nodiscard]] std::chrono::nanoseconds startup_time() const noexcept { return startup_; }
+    // rivetd's stdout and stderr, rewritten at each start.
+    [[nodiscard]] const std::filesystem::path& log_path() const noexcept { return log_; }
 
     // Sends `signal` and waits for the exit; the exit status, or an error.
     [[nodiscard]] Result<int> stop(int signal, std::chrono::milliseconds deadline);

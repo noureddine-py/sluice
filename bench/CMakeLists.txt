@@ -38,12 +38,13 @@ if(RIVET_BUILD_TESTS)
     "fetch|--records 2000 --partitions 2 --consumers 2"
     "e2e|--rate 200"
     "retention|--segment-bytes 65536 --retention-bytes 262144"
-    "recovery|--log-mib 0,1 --segment-mib 1")
+    "recovery|--log-mib 0,1 --segment-mib 1"
+    "recovery_kill|--log-mib 1 --segment-mib 1 --stop kill --tail-kib 64")
   foreach(smoke IN LISTS rivet_bench_smoke)
     string(REPLACE "|" ";" smoke "${smoke}")
     list(GET smoke 0 name)
     list(GET smoke 1 args)
-    string(REPLACE "_open" "" workload "${name}")
+    string(REGEX REPLACE "_.*" "" workload "${name}")
     separate_arguments(args UNIX_COMMAND "${args}")
     set(timing --warmup 0.2 --duration 0.5 --repetitions 1)
     if(workload STREQUAL "recovery")

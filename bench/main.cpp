@@ -35,7 +35,8 @@ workloads:
   e2e            producer-to-consumer latency (SDK Producer and Consumer, open loop)
   slow-consumer  a paced consumer and stalled readers: lag, server RSS, outbound bytes
   retention      size retention removing segments while readers fetch
-  recovery       rivetd startup-to-ready time on data directories of increasing size
+  recovery       rivetd startup after a clean stop or a SIGKILL, on logs of increasing size:
+                 time to ready, and the active-segment bytes recovery scanned
 
 target (all but recovery):
   --server HOST:PORT   use a running rivetd; add --server-pid PID and
@@ -61,7 +62,10 @@ slow-consumer: --payload-bytes N (1000) --producers N (2)
           pipeline 1 MiB fetches and never read (plaintext servers only)
 retention: --payload-bytes N (1000) --segment-bytes N (1048576)
           --retention-bytes N (4194304) --producers N (1) --readers N (2)
-recovery: --log-mib LIST (0,64,256) --segment-mib N (64)
+recovery: --log-mib LIST (0,64,256) --segment-mib N (64) --stop clean|kill (clean)
+          --checkpoint-bytes N (rivetd's default; 0 disables checkpoints)
+          --tail-kib N (1024): kill only, appended after the checkpoint settles
+          --rebuild-indexes: delete the indexes before each start
 )";
 
 int usage_error(std::string_view why) {
@@ -194,7 +198,7 @@ int main(int argc, char** argv) {
     if (!kWorkloads.contains(workload)) {
         return usage_error("unknown workload " + workload);
     }
-    Options o({args.begin() + 1, args.end()}, {"--keep-data"});
+    Options o({args.begin() + 1, args.end()}, {"--keep-data", "--rebuild-indexes"});
     if (!o.error().empty()) {
         return usage_error(o.error());
     }
@@ -275,6 +279,21 @@ int main(int argc, char** argv) {
     } else {
         recovery.log_mib = o.list<std::uint64_t>("--log-mib", recovery.log_mib);
         recovery.segment_mib = o.number<std::uint64_t>("--segment-mib", recovery.segment_mib);
+        const std::string stop = o.text("--stop", "clean");
+        if (stop != "clean" && stop != "kill") {
+            o.fail("--stop is clean or kill");
+        }
+        recovery.stop = stop == "kill" ? b::StopMode::kill : b::StopMode::clean;
+        if (o.has("--checkpoint-bytes")) {
+            recovery.checkpoint_bytes = o.number<std::uint64_t>("--checkpoint-bytes", 0);
+        }
+        if (o.has("--tail-kib")) {
+            if (recovery.stop != b::StopMode::kill) {
+                o.fail("--tail-kib applies to --stop kill");
+            }
+            recovery.tail_kib = o.number<std::uint64_t>("--tail-kib", recovery.tail_kib);
+        }
+        recovery.rebuild_indexes = o.has("--rebuild-indexes");
         if (!server.empty()) {
             o.fail("recovery starts rivetd itself; --server does not apply");
         }
