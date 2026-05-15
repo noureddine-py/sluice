@@ -187,7 +187,8 @@ Notes:
   require authentication.
 * **Recovery.** Each data directory is prepared once, through `rivetd`,
   with 1 KiB records in 256-record batches (256 KiB, the SDK producer's
-  default batch size) on one os-buffered partition. `rivetd` runs with
+  default batch size) on one partition, os-buffered unless `--durability
+  fsync`. `rivetd` runs with
   `storage.maintenance_interval = 1s` and `log.level = info`. Each
   repetition then stops the server and times the next start:
   * `--stop clean` sends SIGTERM. The partition closes and writes its

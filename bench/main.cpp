@@ -66,6 +66,7 @@ recovery: --log-mib LIST (0,64,256) --segment-mib N (64) --stop clean|kill (clea
           --checkpoint-bytes N (rivetd's default; 0 disables checkpoints)
           --tail-kib N (1024): kill only, appended after the checkpoint settles
           --rebuild-indexes: delete the indexes before each start
+          --durability fsync|os-buffered (os-buffered)
 )";
 
 int usage_error(std::string_view why) {
@@ -294,6 +295,9 @@ int main(int argc, char** argv) {
             recovery.tail_kib = o.number<std::uint64_t>("--tail-kib", recovery.tail_kib);
         }
         recovery.rebuild_indexes = o.has("--rebuild-indexes");
+        if (o.has("--durability")) {
+            recovery.durability = o.durability("--durability");
+        }
         if (!server.empty()) {
             o.fail("recovery starts rivetd itself; --server does not apply");
         }

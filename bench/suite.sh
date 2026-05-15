@@ -59,6 +59,7 @@ add recovery-kill "recovery --log-mib 0,64,256,1024 --stop kill"
 add recovery-clean-no-checkpoints "recovery --log-mib 0,64,256,1024 --stop clean --checkpoint-bytes 0"
 add recovery-kill-no-checkpoints "recovery --log-mib 0,64,256,1024 --stop kill --checkpoint-bytes 0"
 add recovery-kill-16mib-tail "recovery --log-mib 1024 --stop kill --tail-kib 16384"
+add recovery-kill-16mib-tail-fsync "recovery --log-mib 1024 --stop kill --tail-kib 16384 --durability fsync"
 
 if [[ $# -gt 0 ]]; then
   for name in "$@"; do

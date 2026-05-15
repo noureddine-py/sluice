@@ -109,6 +109,7 @@ struct RecoveryParams {
     std::vector<std::uint64_t> log_mib{0, 64, 256};
     std::uint64_t segment_mib = 64;
     StopMode stop = StopMode::clean;
+    Durability durability = Durability::os_buffered;
     // storage.recovery_checkpoint_bytes for rivetd; rivetd's default when
     // empty, 0 disables checkpoints.
     std::optional<std::uint64_t> checkpoint_bytes{};

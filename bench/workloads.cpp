@@ -1158,7 +1158,7 @@ Status run_recovery(const Timing& timing, const RecoveryParams& params, const Re
                 std::to_string(*params.checkpoint_bytes);
         }
 
-        // Prepare: one os-buffered partition holding `mib` MiB of 1 KiB records.
+        // Prepare: one partition holding `mib` MiB of 1 KiB records.
         RIVET_ASSIGN_OR_RETURN(auto server, SpawnedServer::start(spawn, std::chrono::seconds(60)));
         ClientOptions options;
         options.port = server->port();
@@ -1166,7 +1166,7 @@ Status run_recovery(const Timing& timing, const RecoveryParams& params, const Re
         RIVET_ASSIGN_OR_RETURN(
             const auto created,
             client.create_topic("bench-recovery", 1,
-                                TopicSettings{.durability = Durability::os_buffered,
+                                TopicSettings{.durability = params.durability,
                                               .segment_bytes = params.segment_mib << 20U}));
         const fs::path partition = data / "topics" / std::to_string(created.topic_id) / "0";
         if (Status written = append(client, mib << 20U, timing.seed); !written.ok()) {
@@ -1180,6 +1180,7 @@ Status run_recovery(const Timing& timing, const RecoveryParams& params, const Re
         w.key("log_mib").number(mib);
         w.key("segment_mib").number(params.segment_mib);
         w.key("stop").string(kill ? "kill" : "clean");
+        w.key("durability").string(to_string(params.durability));
         w.key("recovery_checkpoint_bytes");
         if (params.checkpoint_bytes) {
             w.number(*params.checkpoint_bytes);
@@ -1283,10 +1284,11 @@ Status run_recovery(const Timing& timing, const RecoveryParams& params, const Re
         const Stats s = stats_of(times);
         const Stats b = stats_of(scanned);
         *report.summary += std::format(
-            "recovery {:>5} MiB, {}, checkpoints {}: startup {:.1f} ms (sd {:.1f}, min {:.1f}, "
+            "recovery {:>5} MiB {}, {}, checkpoints {}: startup {:.1f} ms (sd {:.1f}, min {:.1f}, "
             "max {:.1f}); active segment {}, after its checkpoint {}, scanned {} (max {}), "
             "from a checkpoint {}\n",
-            mib, kill ? std::format("kill after {} KiB", params.tail_kib) : std::string("clean"),
+            mib, to_string(params.durability),
+            kill ? std::format("kill after {} KiB", params.tail_kib) : std::string("clean"),
             !params.checkpoint_bytes ? std::string("default")
             : checkpoints            ? std::to_string(*params.checkpoint_bytes)
                                      : std::string("off"),
