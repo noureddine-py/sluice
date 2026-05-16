@@ -30,8 +30,9 @@ ways:
 * **Recovery time.** On current `main`, a clean stop writes a checkpoint for
   each active segment, and the next start scans the active segment only
   from its last checkpointed index entry. At `5e9cc80` it scanned the whole
-  active segment. The recovery table below therefore describes the older
-  code and needs re-measuring.
+  active segment. The first recovery table below therefore describes the
+  older code; [the section after it](#recovery-after-a-clean-stop-and-after-a-crash-at-de501e8-2026-11-16)
+  measures current `main`, after clean stops and after crashes.
 * **Publish throughput.** On current `main`, every 8 MiB appended to a
   partition (`storage.recovery_checkpoint_bytes`) costs a checkpoint write
   with two `fsync`s, at maintenance time. That cost is not in the figures
@@ -279,7 +280,11 @@ Peak RSS over the run was 17,528 KiB. Publish throughput fell from one
 repetition to the next, from 14,220 to 7,834 records/s, and this run does
 not show why.
 
-## Recovery time against log size
+## Recovery time against log size (at 5e9cc80, before recovery checkpoints)
+
+Measured at `5e9cc80` with the run above. It predates recovery checkpoints,
+so the active segment was always scanned in full; see the next section for
+current `main`.
 
 `recovery`: `rivet-bench recovery --log-mib 0,64,256,1024`. Time from
 `fork()` of `rivetd` to its ready file. The directories hold 1 KiB records
@@ -304,6 +309,146 @@ from its segment, which took 1.0 to 1.8 s for 1 GiB (about 1.3 ms per
 MiB at the mean) and grew with size. The two empty-directory rows differ
 only by noise, since there are no indexes to delete.
 
+## Recovery after a clean stop and after a crash (at de501e8, 2026-11-16)
+
+Measured on 2026-11-16, 00:07 to 00:11 UTC, at `de501e8` (`main` at
+`3b0ec9a` plus the `--stop` mode of `rivet-bench recovery`; clean tree),
+release build. It ran on the same machine and storage as the main run, with
+no build of this session running. Other sessions kept it busy: the
+1-minute load average was 17.9 to 21.1 and CPU pressure (some, avg60) 27
+to 33 %, I/O pressure 1 to 4 %, memory pressure 0 to 0.06 %. The
+data is in [`data/2026-11-16/`](data/2026-11-16/), one file per run below,
+with paths made relative.
+
+```sh
+bench/suite.sh build/release results/ recovery-clean recovery-kill \
+    recovery-clean-no-checkpoints recovery-kill-no-checkpoints recovery-kill-16mib-tail \
+    recovery-kill-16mib-tail-fsync
+```
+
+The setup ([methodology](methodology.md)):
+
+* **Data.** One os-buffered partition (fsync in the last run) with 64 MiB
+  segments, written with 256 KiB batches of 1 KiB records.
+* **Server.** `rivetd` runs with a 1 s maintenance interval and recovery
+  checkpoints at the default 8 MiB, or off (`--checkpoint-bytes 0`).
+* **Clean runs** stop with SIGTERM before each of 3 starts.
+* **Kill runs** wait 3 s for the checkpoint to settle, append 1 MiB
+  (16 MiB in the last two runs), then SIGKILL before each start.
+
+Each row lists the three repetitions in order:
+
+* the active segment's size when stopped;
+* the durable size of its checkpoint (– for none);
+* the bytes after that;
+* the bytes `rivetd` reports scanning (`active_bytes_scanned`);
+* whether it started from the checkpoint (`from_checkpoint`).
+
+The scanned bytes are what the run is for. Unlike the times, they do not
+depend on the load.
+
+**Clean stop, checkpoints at 8 MiB** (`recovery-clean`):
+
+| Log (MiB) | Segments | Active segment (MiB) | Checkpoint durable (MiB) | After it (MiB) | Scanned (MiB) | From checkpoint | Startup ms |
+| ---: | ---: | --- | --- | --- | --- | --- | --- |
+| 0 | 1 | 0.00, 0.00, 0.00 | –, –, – | 0.00, 0.00, 0.00 | 0.00, 0.00, 0.00 | 0, 0, 0 | 39.4 ± 0.6 [38.8, 39.8] |
+| 64 | 2 | 1.27, 1.27, 1.27 | 1.27, 1.27, 1.27 | 0.00, 0.00, 0.00 | 0.25, 0.25, 0.25 | 1, 1, 1 | 51.7 ± 12.4 [41.5, 65.5] |
+| 256 | 5 | 5.09, 5.09, 5.09 | 5.09, 5.09, 5.09 | 0.00, 0.00, 0.00 | 0.25, 0.25, 0.25 | 1, 1, 1 | 59.0 ± 17.6 [44.5, 78.6] |
+| 1024 | 17 | 20.38, 20.38, 20.38 | 20.38, 20.38, 20.38 | 0.00, 0.00, 0.00 | 0.25, 0.25, 0.25 | 1, 1, 1 | 56.8 ± 16.0 [38.7, 69.1] |
+
+**Clean stop, checkpoints off** (`recovery-clean-no-checkpoints`):
+
+| Log (MiB) | Segments | Active segment (MiB) | Checkpoint durable (MiB) | After it (MiB) | Scanned (MiB) | From checkpoint | Startup ms |
+| ---: | ---: | --- | --- | --- | --- | --- | --- |
+| 0 | 1 | 0.00, 0.00, 0.00 | –, –, – | 0.00, 0.00, 0.00 | 0.00, 0.00, 0.00 | 0, 0, 0 | 41.8 ± 11.6 [28.4, 49.5] |
+| 64 | 2 | 1.27, 1.27, 1.27 | –, –, – | 1.27, 1.27, 1.27 | 1.27, 1.27, 1.27 | 0, 0, 0 | 40.0 ± 3.5 [36.2, 43.1] |
+| 256 | 5 | 5.09, 5.09, 5.09 | –, –, – | 5.09, 5.09, 5.09 | 5.09, 5.09, 5.09 | 0, 0, 0 | 111.2 ± 25.1 [86.1, 136.4] |
+| 1024 | 17 | 20.38, 20.38, 20.38 | –, –, – | 20.38, 20.38, 20.38 | 20.38, 20.38, 20.38 | 0, 0, 0 | 67.2 ± 8.4 [58.6, 75.3] |
+
+**SIGKILL 1 MiB after the settled checkpoint, checkpoints at 8 MiB**
+(`recovery-kill`):
+
+| Log (MiB) | Segments | Active segment (MiB) | Checkpoint durable (MiB) | After it (MiB) | Scanned (MiB) | From checkpoint | Startup ms |
+| ---: | ---: | --- | --- | --- | --- | --- | --- |
+| 0 | 1 | 1.02, 2.04, 3.06 | –, –, – | 1.02, 2.04, 3.06 | 1.02, 2.04, 3.06 | 0, 0, 0 | 50.6 ± 15.6 [40.1, 68.6] |
+| 64 | 2 | 2.29, 3.31, 4.33 | –, –, – | 2.29, 3.31, 4.33 | 2.29, 3.31, 4.33 | 0, 0, 0 | 71.9 ± 15.6 [60.9, 89.7] |
+| 256 | 5 | 6.11, 7.13, 8.15 | –, –, – | 6.11, 7.13, 8.15 | 6.11, 7.13, 8.15 | 0, 0, 0 | 63.1 ± 9.5 [52.9, 71.8] |
+| 1024 | 17 | 21.39, 22.41, 23.43 | 20.38, 20.38, 20.38 | 1.02, 2.04, 3.06 | 1.27, 2.29, 3.31 | 1, 1, 1 | 50.1 ± 12.3 [38.5, 62.9] |
+
+**SIGKILL 1 MiB after the settled checkpoint, checkpoints off**
+(`recovery-kill-no-checkpoints`):
+
+| Log (MiB) | Segments | Active segment (MiB) | Checkpoint durable (MiB) | After it (MiB) | Scanned (MiB) | From checkpoint | Startup ms |
+| ---: | ---: | --- | --- | --- | --- | --- | --- |
+| 0 | 1 | 1.02, 2.04, 3.06 | –, –, – | 1.02, 2.04, 3.06 | 1.02, 2.04, 3.06 | 0, 0, 0 | 30.8 ± 10.2 [24.2, 42.5] |
+| 64 | 2 | 2.29, 3.31, 4.33 | –, –, – | 2.29, 3.31, 4.33 | 2.29, 3.31, 4.33 | 0, 0, 0 | 62.6 ± 19.7 [40.2, 77.3] |
+| 256 | 5 | 6.11, 7.13, 8.15 | –, –, – | 6.11, 7.13, 8.15 | 6.11, 7.13, 8.15 | 0, 0, 0 | 95.1 ± 10.9 [82.8, 103.6] |
+| 1024 | 17 | 21.39, 22.41, 23.43 | –, –, – | 21.39, 22.41, 23.43 | 21.39, 22.41, 23.43 | 0, 0, 0 | 125.9 ± 17.9 [112.8, 146.3] |
+
+**SIGKILL 16 MiB after the settled checkpoint, checkpoints at 8 MiB**
+(`recovery-kill-16mib-tail`: `--log-mib 1024 --stop kill --tail-kib
+16384`):
+
+| Log (MiB) | Segments | Active segment (MiB) | Checkpoint durable (MiB) | After it (MiB) | Scanned (MiB) | From checkpoint | Startup ms |
+| ---: | ---: | --- | --- | --- | --- | --- | --- |
+| 1024 | 17, 17, 18 | 36.68, 52.98, 5.35 | 20.38, 20.38, – | 16.30, 32.60, 5.35 | 16.56, 32.86, 5.35 | 1, 1, 0 | 113.6 ± 44.9 [63.0, 148.7] |
+
+**The same on an fsync partition** (`recovery-kill-16mib-tail-fsync`: as
+above with `--durability fsync`; measured at `49aad82`, which adds only
+that option, 00:17 to 00:18 UTC, load average 16.5 to 18.7, CPU pressure
+25 to 29 %):
+
+| Log (MiB) | Segments | Active segment (MiB) | Checkpoint durable (MiB) | After it (MiB) | Scanned (MiB) | From checkpoint | Startup ms |
+| ---: | ---: | --- | --- | --- | --- | --- | --- |
+| 1024 | 17, 17, 18 | 36.68, 52.98, 5.35 | 31.33, 36.68, – | 5.35, 16.30, 5.35 | 5.60, 16.56, 5.35 | 1, 1, 0 | 82.9 ± 12.4 [75.4, 97.2] |
+
+In every one of the 54 starts, the bytes scanned are either exactly
+the bytes after the checkpoint plus 0.25 MiB, or, without a checkpoint,
+the whole active segment after its header. Sealed segments add nothing at
+any log size. What the counts show:
+
+* **A clean stop scans one batch, not one index interval.** With a
+  checkpoint, every clean start scanned 0.25 MiB (267,072 bytes), the
+  last 256 KiB batch, whatever the size of the active segment (1.27 to
+  20.38 MiB). Recovery resumes at the checkpoint's last index entry, and
+  with batches larger than the index interval that entry is the start of
+  the last batch. ADR 0007 says a clean restart scans "at most one index
+  interval (4 KiB by default)". Measured, it is one index interval or
+  the last batch, whichever is larger: up to the topic's batch limit
+  (4 MiB by default). Without checkpoints the whole active segment is
+  scanned, as at `5e9cc80`.
+* **After a crash, the scan is the bytes after the checkpoint.** With 8
+  MiB checkpoints and a 20.38 MiB active segment, the kills scanned 1.27,
+  2.29 and 3.31 MiB, against 21.39 to 23.43 MiB without checkpoints.
+  Below 8 MiB of durable growth no checkpoint is written, so the 0, 64
+  and 256 MiB rows scan their whole active segment either way. That is
+  within the interval.
+* **The bound in ADR 0007 does not hold across repeated crashes of an
+  os-buffered partition.** Within one interval the cost grows past 8 MiB
+  as expected: the first 16 MiB kill scanned 16.56 MiB, all appended
+  within one maintenance interval. The second kill scanned 32.86 MiB, the
+  first tail and the second, although the server had run for the 3 s
+  settle (three maintenance passes) with 16 MiB of recovered data past
+  its checkpoint. That is more than the checkpoint interval plus one
+  maintenance interval of appends. The cause is in
+  `PartitionLog::open` and `sync()`: after a crash, an os-buffered
+  partition's durable extent is reset to the checkpoint's prefix. The
+  recovered tail is not marked unsynced, so the background sync skips it,
+  and no checkpoint can cover it until a new append is synced. Until then
+  every further crash rescans it, and the rescans add up to the active
+  segment's size. The 1 MiB kill runs show the same accumulation at
+  smaller sizes (1.02, 2.04, 3.06 MiB after the checkpoint). An fsync
+  partition syncs the recovered tail during recovery, and the measurement
+  agrees. Its second kill scanned only its own 16 MiB tail (16.56 MiB),
+  because the settle after the first restart checkpointed everything
+  recovered (durable size 36.68 MiB). Its first kill scanned 5.60 MiB,
+  because a maintenance pass wrote a checkpoint while that tail was being
+  appended.
+* **Time.** Startup took 24 to 149 ms. The kills of the 1 GiB log took
+  50.1 ms on average with checkpoints and 125.9 ms without, for about 2.3
+  and 22.4 MiB scanned. Every other difference between rows is within the
+  spread, which the machine's load explains as well as the code.
+
 ## Not measured
 
 Nothing in this run measured the following:
@@ -320,6 +465,8 @@ Nothing in this run measured the following:
   in plaintext, as `anonymous`, without compression).
 * **Partitions.** Several partitions in one publish run, and topics or
   partitions in the hundreds.
+* **Recovery of many partitions.** Every recovery run has one partition,
+  and only the 16 MiB-tail kill was run on an fsync partition as well.
 * **Groups.** Consumer-group rebalance time.
 * **Other producer modes and retention.** Idempotent-producer overhead,
   and time-based retention.

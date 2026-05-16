@@ -1,0 +1,317 @@
+{
+ "schema_version": 1,
+ "tool": "rivet-bench",
+ "started_utc": "2026-11-16T00:09:53Z",
+ "command_line": "build/release/bench/rivet-bench recovery --log-mib 0,64,256,1024 --stop kill --checkpoint-bytes 0 --json results/recovery-kill-no-checkpoints.json",
+ "workload": "recovery",
+ "target": {
+  "mode": "spawned per measurement",
+  "rivetd": "build/release/apps/rivetd/rivetd"
+ },
+ "timing": {
+  "warmup_seconds": 2,
+  "measurement_seconds": 10,
+  "repetitions": 3,
+  "seed": 1
+ },
+ "environment": {
+  "build": {
+   "commit": "de501e81c11a586faa53f76a0738c8da0ad14125",
+   "commit_dirty": false,
+   "build_type": "RelWithDebInfo",
+   "compiler": "GNU 13.3.0",
+   "cxx_flags": "-O2 -g -DNDEBUG",
+   "sanitizer": ""
+  },
+  "machine": {
+   "cpu_model": "AMD Ryzen 5 5600G with Radeon Graphics",
+   "logical_cpus": 12,
+   "cpu_governor": "powersave",
+   "memory_total": "24490196 kB",
+   "kernel": "Linux 7.0.0-43-generic x86_64",
+   "os": "Zorin OS 18.1",
+   "load_average_at_start": "21.09 21.45 21.58",
+   "pressure_at_start": {
+    "cpu": "avg10=37.01 avg60=29.82 avg300=37.89 total=19382152535",
+    "memory": "avg10=0.00 avg60=0.00 avg300=0.04 total=143723880",
+    "io": "avg10=3.02 avg60=4.00 avg300=2.48 total=708824218"
+   }
+  },
+  "storage": {
+   "data_dir": "/tmp/rivet-bench-1351886-recovery",
+   "filesystem": "ext4",
+   "device": "/dev/nvme0n1p3",
+   "device_model": "MSI M461 1TB",
+   "rotational": "0"
+  }
+ },
+ "results": [
+  {
+   "workload": "recovery",
+   "parameters": {
+    "log_mib": 0,
+    "segment_mib": 64,
+    "stop": "kill",
+    "recovery_checkpoint_bytes": 0,
+    "tail_kib": 1024,
+    "settle_ms": 3000,
+    "maintenance_interval": "1s",
+    "indexes": "present"
+   },
+   "repetitions": [
+    {
+     "startup_to_ready_ms": 24.178302,
+     "log_bytes_on_disk": 1068320,
+     "segments": 1,
+     "active_segment_bytes": 1068320,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 1068288,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 1068288
+    },
+    {
+     "startup_to_ready_ms": 25.655615,
+     "log_bytes_on_disk": 2136608,
+     "segments": 1,
+     "active_segment_bytes": 2136608,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 2136576,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 2136576
+    },
+    {
+     "startup_to_ready_ms": 42.541566,
+     "log_bytes_on_disk": 3204896,
+     "segments": 1,
+     "active_segment_bytes": 3204896,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 3204864,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 3204864
+    }
+   ],
+   "summary_ms": {
+    "mean": 30.791827666666666,
+    "stddev": 10.202346622289618,
+    "min": 24.178302,
+    "max": 42.541566,
+    "samples": 3
+   },
+   "active_bytes_scanned": {
+    "mean": 2136576,
+    "stddev": 1068288,
+    "min": 1068288,
+    "max": 3204864,
+    "samples": 3
+   }
+  },
+  {
+   "workload": "recovery",
+   "parameters": {
+    "log_mib": 64,
+    "segment_mib": 64,
+    "stop": "kill",
+    "recovery_checkpoint_bytes": 0,
+    "tail_kib": 1024,
+    "settle_ms": 3000,
+    "maintenance_interval": "1s",
+    "indexes": "present"
+   },
+   "repetitions": [
+    {
+     "startup_to_ready_ms": 40.19932,
+     "log_bytes_on_disk": 69438784,
+     "segments": 2,
+     "active_segment_bytes": 2403680,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 2403648,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 2403648
+    },
+    {
+     "startup_to_ready_ms": 77.295178,
+     "log_bytes_on_disk": 70507072,
+     "segments": 2,
+     "active_segment_bytes": 3471968,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 3471936,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 3471936
+    },
+    {
+     "startup_to_ready_ms": 70.322496,
+     "log_bytes_on_disk": 71575360,
+     "segments": 2,
+     "active_segment_bytes": 4540256,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 4540224,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 4540224
+    }
+   ],
+   "summary_ms": {
+    "mean": 62.60566466666668,
+    "stddev": 19.715166358906977,
+    "min": 40.19932,
+    "max": 77.295178,
+    "samples": 3
+   },
+   "active_bytes_scanned": {
+    "mean": 3471936,
+    "stddev": 1068288,
+    "min": 2403648,
+    "max": 4540224,
+    "samples": 3
+   }
+  },
+  {
+   "workload": "recovery",
+   "parameters": {
+    "log_mib": 256,
+    "segment_mib": 64,
+    "stop": "kill",
+    "recovery_checkpoint_bytes": 0,
+    "tail_kib": 1024,
+    "settle_ms": 3000,
+    "maintenance_interval": "1s",
+    "indexes": "present"
+   },
+   "repetitions": [
+    {
+     "startup_to_ready_ms": 103.587338,
+     "log_bytes_on_disk": 274550176,
+     "segments": 5,
+     "active_segment_bytes": 6409760,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 6409728,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 6409728
+    },
+    {
+     "startup_to_ready_ms": 82.827,
+     "log_bytes_on_disk": 275618464,
+     "segments": 5,
+     "active_segment_bytes": 7478048,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 7478016,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 7478016
+    },
+    {
+     "startup_to_ready_ms": 98.759038,
+     "log_bytes_on_disk": 276686752,
+     "segments": 5,
+     "active_segment_bytes": 8546336,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 8546304,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 8546304
+    }
+   ],
+   "summary_ms": {
+    "mean": 95.05779199999999,
+    "stddev": 10.863808030932251,
+    "min": 82.827,
+    "max": 103.587338,
+    "samples": 3
+   },
+   "active_bytes_scanned": {
+    "mean": 7478016,
+    "stddev": 1068288,
+    "min": 6409728,
+    "max": 8546304,
+    "samples": 3
+   }
+  },
+  {
+   "workload": "recovery",
+   "parameters": {
+    "log_mib": 1024,
+    "segment_mib": 64,
+    "stop": "kill",
+    "recovery_checkpoint_bytes": 0,
+    "tail_kib": 1024,
+    "settle_ms": 3000,
+    "maintenance_interval": "1s",
+    "indexes": "present"
+   },
+   "repetitions": [
+    {
+     "startup_to_ready_ms": 112.825219,
+     "log_bytes_on_disk": 1094995744,
+     "segments": 17,
+     "active_segment_bytes": 22434080,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 22434048,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 22434048
+    },
+    {
+     "startup_to_ready_ms": 146.259357,
+     "log_bytes_on_disk": 1096064032,
+     "segments": 17,
+     "active_segment_bytes": 23502368,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 23502336,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 23502336
+    },
+    {
+     "startup_to_ready_ms": 118.657367,
+     "log_bytes_on_disk": 1097132320,
+     "segments": 17,
+     "active_segment_bytes": 24570656,
+     "checkpoint_durable_size": null,
+     "checkpoint_problem": null,
+     "bytes_after_checkpoint": 24570624,
+     "partitions_opened": 1,
+     "from_checkpoint": 0,
+     "active_bytes_scanned": 24570624
+    }
+   ],
+   "summary_ms": {
+    "mean": 125.91398099999999,
+    "stddev": 17.85928976777934,
+    "min": 112.825219,
+    "max": 146.259357,
+    "samples": 3
+   },
+   "active_bytes_scanned": {
+    "mean": 23502336,
+    "stddev": 1068288,
+    "min": 22434048,
+    "max": 24570624,
+    "samples": 3
+   }
+  }
+ ],
+ "finished_utc": "2026-11-16T00:10:32Z",
+ "load_average_at_end": "20.55 21.26 21.51",
+ "pressure_at_end": {
+  "cpu": "avg10=34.92 avg60=32.83 avg300=37.66 total=19396553344",
+  "memory": "avg10=0.00 avg60=0.00 avg300=0.03 total=143723881",
+  "io": "avg10=1.86 avg60=2.77 avg300=2.34 total=709596533"
+ }
+}
