@@ -31,8 +31,9 @@ ways:
   each active segment, and the next start scans the active segment only
   from its last checkpointed index entry. At `5e9cc80` it scanned the whole
   active segment. The first recovery table below therefore describes the
-  older code; [the section after it](#recovery-after-a-clean-stop-and-after-a-crash-at-de501e8-2026-11-16)
-  measures current `main`, after clean stops and after crashes.
+  older code; [the section after it](#recovery-after-a-clean-stop-and-after-a-crash-main-at-3b0ec9a-2026-11-16)
+  measures `main` after clean stops and after crashes, before and after
+  the fix in `66763dc` that the measurement led to.
 * **Publish throughput.** On current `main`, every 8 MiB appended to a
   partition (`storage.recovery_checkpoint_bytes`) costs a checkpoint write
   with two `fsync`s, at maintenance time. That cost is not in the figures
@@ -309,11 +310,15 @@ from its segment, which took 1.0 to 1.8 s for 1 GiB (about 1.3 ms per
 MiB at the mean) and grew with size. The two empty-directory rows differ
 only by noise, since there are no indexes to delete.
 
-## Recovery after a clean stop and after a crash (at de501e8, 2026-11-16)
+## Recovery after a clean stop and after a crash (main at 3b0ec9a, 2026-11-16)
 
-Measured on 2026-11-16, 00:07 to 00:11 UTC, at `de501e8` (`main` at
-`3b0ec9a` plus the `--stop` mode of `rivet-bench recovery`; clean tree),
-release build. It ran on the same machine and storage as the main run, with
+Measured on 2026-11-16, 00:07 to 00:11 UTC, on `main` at `3b0ec9a`,
+release build, with `rivet-bench` at `de501e8` (`3b0ec9a` plus the `--stop`
+mode; the fsync run at `49aad82`, which adds only `--durability`). Those two
+commits are this branch's from before it was rebased onto `66763dc`; the
+JSON names them. The second finding below was a bug, fixed in `66763dc`;
+[the next section](#recovery-after-the-fix-main-at-66763dc-2026-11-16)
+measures the fixed code. This section stays as measured. It ran on the same machine and storage as the main run, with
 no build of this session running. Other sessions kept it busy: the
 1-minute load average was 17.9 to 21.1 and CPU pressure (some, avg60) 27
 to 33 %, I/O pressure 1 to 4 %, memory pressure 0 to 0.06 %. The
@@ -412,10 +417,11 @@ any log size. What the counts show:
   last 256 KiB batch, whatever the size of the active segment (1.27 to
   20.38 MiB). Recovery resumes at the checkpoint's last index entry, and
   with batches larger than the index interval that entry is the start of
-  the last batch. ADR 0007 says a clean restart scans "at most one index
+  the last batch. ADR 0007 said a clean restart scans "at most one index
   interval (4 KiB by default)". Measured, it is one index interval or
   the last batch, whichever is larger: up to the topic's batch limit
-  (4 MiB by default). Without checkpoints the whole active segment is
+  (4 MiB by default). The ADR now states that bound (amended in
+  `66763dc`; the re-verification of the last batch is kept on purpose). Without checkpoints the whole active segment is
   scanned, as at `5e9cc80`.
 * **After a crash, the scan is the bytes after the checkpoint.** With 8
   MiB checkpoints and a 20.38 MiB active segment, the kills scanned 1.27,
@@ -423,8 +429,8 @@ any log size. What the counts show:
   Below 8 MiB of durable growth no checkpoint is written, so the 0, 64
   and 256 MiB rows scan their whole active segment either way. That is
   within the interval.
-* **The bound in ADR 0007 does not hold across repeated crashes of an
-  os-buffered partition.** Within one interval the cost grows past 8 MiB
+* **At `3b0ec9a`, ADR 0007's bound did not hold across repeated crashes
+  of an os-buffered partition.** Within one interval the cost grows past 8 MiB
   as expected: the first 16 MiB kill scanned 16.56 MiB, all appended
   within one maintenance interval. The second kill scanned 32.86 MiB, the
   first tail and the second, although the server had run for the 3 s
@@ -436,7 +442,9 @@ any log size. What the counts show:
   recovered tail is not marked unsynced, so the background sync skips it,
   and no checkpoint can cover it until a new append is synced. Until then
   every further crash rescans it, and the rescans add up to the active
-  segment's size. The 1 MiB kill runs show the same accumulation at
+  segment's size. The same gap left a recovered tail, already visible to
+  consumers, unsynced beyond `os_buffered_sync_interval`. `66763dc` now
+  marks such a tail unsynced at recovery. The 1 MiB kill runs show the same accumulation at
   smaller sizes (1.02, 2.04, 3.06 MiB after the checkpoint). An fsync
   partition syncs the recovered tail during recovery, and the measurement
   agrees. Its second kill scanned only its own 16 MiB tail (16.56 MiB),
@@ -448,6 +456,73 @@ any log size. What the counts show:
   50.1 ms on average with checkpoints and 125.9 ms without, for about 2.3
   and 22.4 MiB scanned. Every other difference between rows is within the
   spread, which the machine's load explains as well as the code.
+
+## Recovery after the fix (main at 66763dc, 2026-11-16)
+
+`66763dc` makes recovery mark an os-buffered partition unsynced when its
+active segment extends past the known-durable prefix. The background sync
+then covers the recovered tail within `os_buffered_sync_interval`, and the
+next maintenance pass can checkpoint it. The three kill runs were measured
+again on 2026-11-16, 00:43 to 00:46 UTC, on `main` at `66763dc` with
+`rivet-bench` at `6a3f677` (this branch rebased onto it; clean tree),
+release build, with no build of this session running. Load average 16.6
+to 19.4, CPU pressure (some, avg60) 31 to 43 %, I/O pressure under 0.4 %,
+memory pressure at most 0.03 %. Data:
+[`data/2026-11-16/after-66763dc/`](data/2026-11-16/after-66763dc/).
+
+```sh
+bench/suite.sh build/release results/ recovery-kill-16mib-tail \
+    recovery-kill-16mib-tail-fsync recovery-kill
+```
+
+**SIGKILL 16 MiB after the settled checkpoint, os-buffered**
+(`recovery-kill-16mib-tail`):
+
+| Log (MiB) | Segments | Active segment (MiB) | Checkpoint durable (MiB) | After it (MiB) | Scanned (MiB) | From checkpoint | Startup ms |
+| ---: | ---: | --- | --- | --- | --- | --- | --- |
+| 1024 | 17, 17, 18 | 36.68, 52.98, 5.35 | 32.60, 36.68, – | 4.08, 16.30, 5.35 | 4.33, 16.56, 5.35 | 1, 1, 0 | 91.1 ± 42.9 [55.2, 138.6] |
+
+**The same on an fsync partition** (`recovery-kill-16mib-tail-fsync`):
+
+| Log (MiB) | Segments | Active segment (MiB) | Checkpoint durable (MiB) | After it (MiB) | Scanned (MiB) | From checkpoint | Startup ms |
+| ---: | ---: | --- | --- | --- | --- | --- | --- |
+| 1024 | 17, 17, 18 | 36.68, 52.98, 5.35 | 20.38, 36.68, – | 16.30, 16.30, 5.35 | 16.56, 16.56, 5.35 | 1, 1, 0 | 103.0 ± 33.3 [80.4, 141.3] |
+
+**SIGKILL 1 MiB after the settled checkpoint, os-buffered** (`recovery-kill`):
+
+| Log (MiB) | Segments | Active segment (MiB) | Checkpoint durable (MiB) | After it (MiB) | Scanned (MiB) | From checkpoint | Startup ms |
+| ---: | ---: | --- | --- | --- | --- | --- | --- |
+| 0 | 1 | 1.02, 2.04, 3.06 | –, –, – | 1.02, 2.04, 3.06 | 1.02, 2.04, 3.06 | 0, 0, 0 | 79.0 ± 27.8 [51.1, 106.6] |
+| 64 | 2 | 2.29, 3.31, 4.33 | –, –, – | 2.29, 3.31, 4.33 | 2.29, 3.31, 4.33 | 0, 0, 0 | 93.3 ± 27.9 [62.2, 116.0] |
+| 256 | 5 | 6.11, 7.13, 8.15 | –, –, – | 6.11, 7.13, 8.15 | 6.11, 7.13, 8.15 | 0, 0, 0 | 81.3 ± 40.7 [55.0, 128.2] |
+| 1024 | 17 | 21.39, 22.41, 23.43 | 20.38, 21.39, 22.41 | 1.02, 1.02, 1.02 | 1.27, 1.27, 1.27 | 1, 1, 1 | 69.6 ± 20.6 [49.5, 90.6] |
+
+The rule found before still holds in all 18 starts. With a checkpoint,
+the scan is the bytes after it plus exactly 267,072 bytes; without one,
+it is the whole active segment.
+
+* **The tail no longer accumulates.** In the second 16 MiB kill on the
+  os-buffered partition, the checkpoint covered everything recovered
+  (36.68 MiB), and the start scanned only that kill's own tail:
+  16.56 MiB, against 32.86 MiB before the fix. That is what the fsync
+  partition did both before and after. In the 1 MiB kills on the 1 GiB
+  log, the checkpoint now advances with each recovery (20.38, 21.39,
+  22.41 MiB), so every start scanned 1.27 MiB, where before the fix the
+  scans grew 1.27, 2.29, 3.31 MiB.
+* **Within ADR 0007's bound.** The largest scan after a crash with a
+  checkpoint was 16.56 MiB: 16 MiB appended within one maintenance
+  interval (1 s here), plus the 0.25 MiB batch. The bound is the
+  checkpoint interval (8 MiB) plus one maintenance interval of appends
+  (16 MiB), plus one batch. Nothing exceeded it.
+* **Unchanged where there is no checkpoint.** With less than 8 MiB of
+  durable growth since the segment started, no checkpoint is written, so
+  the 0, 64 and 256 MiB rows still scan their whole active segment, as
+  before the fix. The first os-buffered 16 MiB kill scanned 4.33 MiB: a
+  maintenance pass checkpointed most of that tail (durable 32.60 MiB)
+  while it was being appended; in the fsync run no pass fell inside the
+  tail this time.
+* **Time.** Startup took 49 to 141 ms, under somewhat more CPU pressure
+  than the first run. The rows differ by less than their spread.
 
 ## Not measured
 
