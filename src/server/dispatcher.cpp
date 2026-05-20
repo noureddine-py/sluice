@@ -169,6 +169,31 @@ Error denied(const Principal& principal, const Permission& p) {
                       principal.name, to_string(p.operation), to_string(p.kind), p.name);
 }
 
+// The resource of an administrative request, which the audit log records
+// with its outcome; nullopt for every other request. A commit without a
+// member is a manual reset of a group's positions.
+template <typename Message>
+std::optional<std::string> audited_resource(const Message& request) {
+    if constexpr (std::is_same_v<Message, protocol::CreateTopicRequest>
+                  || std::is_same_v<Message, protocol::DeleteTopicRequest>
+                  || std::is_same_v<Message, protocol::AlterTopicConfigRequest>
+                  || std::is_same_v<Message, protocol::CreatePartitionsRequest>) {
+        return "topic:" + request.name;
+    } else if constexpr (std::is_same_v<Message, protocol::CommitOffsetsRequest>) {
+        if (request.member_id.empty() && request.generation == 0) {
+            return "group:" + request.group;
+        }
+    }
+    return std::nullopt;
+}
+
+std::string resource_of(const Permission& p) {
+    if (p.kind == ResourceKind::cluster) {
+        return "cluster";
+    }
+    return std::format("{}:{}", to_string(p.kind), p.any ? "*" : p.name);
+}
+
 template <typename Message>
 Result<Request> decode_as(ByteSpan body) {
     RIVET_ASSIGN_OR_RETURN(Message message, Message::decode(body));
@@ -206,11 +231,12 @@ Bytes error_payload(const Error& error) {
 }
 
 Dispatcher::Dispatcher(broker::Broker& broker, const ServerConfig& config,
-                       const Authorizer& authorizer, QuotaManager& quotas)
+                       const Authorizer& authorizer, QuotaManager& quotas, AuditSink* audit)
     : broker_(broker),
       config_(config),
       authorizer_(authorizer),
       quotas_(quotas),
+      audit_(audit),
       started_(SteadyClock::now()) {}
 
 bool Dispatcher::serves(MessageType type) noexcept {
@@ -301,6 +327,13 @@ asio::awaitable<Bytes> Dispatcher::run(Message& request, Bytes& payload,
             p.any ? authorizer_.allows_any(context.principal, p.kind, p.operation)
                   : authorizer_.allows(context.principal, p.kind, p.name, p.operation);
         if (!allowed) {
+            if (audit_ != nullptr) {
+                audit_->record("permission_denied", {{"principal", context.principal.name},
+                                                     {"peer", context.peer},
+                                                     {"request", to_string(Message::kType)},
+                                                     {"resource", resource_of(p)},
+                                                     {"operation", to_string(p.operation)}});
+            }
             co_return error_payload(denied(context.principal, p));
         }
     }
@@ -313,7 +346,26 @@ asio::awaitable<Bytes> Dispatcher::run(Message& request, Bytes& payload,
             co_return error_payload(admitted.error());
         }
     }
+    // Read before handle(), which may move parts of the request away.
+    const std::optional<std::string> audited =
+        audit_ != nullptr ? audited_resource(request) : std::nullopt;
     auto response = co_await handle(request, payload, context);
+    if (audited) {
+        if (response.ok()) {
+            audit_->record("admin", {{"principal", context.principal.name},
+                                     {"peer", context.peer},
+                                     {"request", to_string(Message::kType)},
+                                     {"resource", *audited},
+                                     {"outcome", "ok"}});
+        } else {
+            audit_->record("admin", {{"principal", context.principal.name},
+                                     {"peer", context.peer},
+                                     {"request", to_string(Message::kType)},
+                                     {"resource", *audited},
+                                     {"outcome", to_string(response.code())},
+                                     {"detail", response.error().message()}});
+        }
+    }
     if (!response.ok()) {
         co_return error_payload(for_client(std::move(response).error(), Message::kType));
     }

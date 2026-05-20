@@ -64,6 +64,7 @@ struct ServerSecurity {
     const Authenticator* authenticator = nullptr;  // null: NoAuthentication
     const Authorizer* authorizer = nullptr;        // null: AllowAll
     asio::ssl::context* tls = nullptr;             // null: plaintext TCP
+    AuditSink* audit = nullptr;                    // null: no audit log
 };
 
 class Server {

@@ -33,6 +33,7 @@
 #include "protocol/status_messages.hpp"
 #include "protocol/topic_messages.hpp"
 #include "server/access_control.hpp"
+#include "server/audit.hpp"
 #include "server/quotas.hpp"
 #include "server/server_config.hpp"
 
@@ -52,6 +53,7 @@ using Request =
 
 struct RequestContext {
     Principal principal;
+    std::string_view peer{};  // the client's address, for the audit log
     // The receive limit the client advertised in Hello. Every response
     // payload must fit it.
     std::uint32_t client_max_payload = 0;
@@ -70,8 +72,9 @@ inline constexpr std::uint32_t kFetchResponseOverhead = 4 + 8 + 8 + 4;
 
 class Dispatcher {
   public:
+    // `audit` may be null: nothing is audited.
     Dispatcher(broker::Broker& broker, const ServerConfig& config, const Authorizer& authorizer,
-               QuotaManager& quotas);
+               QuotaManager& quotas, AuditSink* audit = nullptr);
 
     // Whether `type` is a request the dispatcher runs. Hello and Authenticate
     // are handled by the session; Goodbye is never a request.
@@ -166,6 +169,7 @@ class Dispatcher {
     const ServerConfig& config_;
     const Authorizer& authorizer_;
     QuotaManager& quotas_;
+    AuditSink* audit_;
     MonoTime started_;
 };
 

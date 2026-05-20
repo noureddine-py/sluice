@@ -81,6 +81,7 @@ struct SessionEnvironment {
     const Authenticator& authenticator;
     QuotaManager& quotas;
     ServerCounters& counters;
+    AuditSink* audit = nullptr;  // null: nothing is audited
 };
 
 class Session : public std::enable_shared_from_this<Session> {

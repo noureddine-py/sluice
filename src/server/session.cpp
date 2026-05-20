@@ -377,6 +377,11 @@ void Session::on_authenticate(const protocol::Frame& frame) {
                                                 {"mechanism", request->mechanism},
                                                 {"credential", obs::Redacted{}},
                                                 {"reason", principal.error().message()}});
+        if (env_.audit != nullptr) {
+            env_.audit->record("authentication_failed", {{"peer", transport_->peer()},
+                                                         {"mechanism", request->mechanism},
+                                                         {"reason", principal.error().message()}});
+        }
         respond(frame.header, error_payload(principal.error()));
         if (authentication_failures_ >= env_.config.max_authentication_failures) {
             fail(make_error(ErrorCode::unauthenticated, "too many failed authentication attempts"));
@@ -398,6 +403,11 @@ void Session::on_authenticate(const protocol::Frame& frame) {
     authenticated_ = true;
     obs::log_info("session_authenticated",
                   {{"peer", transport_->peer()}, {"principal", principal_.name}});
+    if (env_.audit != nullptr) {
+        env_.audit->record("authenticated", {{"principal", principal_.name},
+                                             {"peer", transport_->peer()},
+                                             {"mechanism", request->mechanism}});
+    }
     respond(frame.header, ok_payload(response));
 }
 
@@ -439,6 +449,7 @@ asio::awaitable<void> Session::run_request([[maybe_unused]] std::shared_ptr<Sess
     co_await asio::this_coro::throw_if_cancelled(false);
     // Quotas are applied by the dispatcher, after authorization.
     const RequestContext context{.principal = principal_,
+                                 .peer = transport_->peer(),
                                  .client_max_payload = client_max_payload_};
     Bytes response = co_await env_.dispatcher.execute(request, payload, context);
     respond(header, std::move(response));

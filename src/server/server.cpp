@@ -60,12 +60,13 @@ Server::Server(Passkey, const ServerConfig& config, broker::Broker& broker, Serv
       acceptor_(accept_strand_),
       accept_backoff_(accept_strand_),
       quotas_(config_.quotas, system_clock()),
-      dispatcher_(broker, config_, authorizer_, quotas_),
+      dispatcher_(broker, config_, authorizer_, quotas_, security.audit),
       environment_{.config = config_,
                    .dispatcher = dispatcher_,
                    .authenticator = authenticator_,
                    .quotas = quotas_,
-                   .counters = counters_} {}
+                   .counters = counters_,
+                   .audit = security.audit} {}
 
 Server::~Server() {
     stop();

@@ -1,5 +1,6 @@
 add_library(rivet_server STATIC
   access_control.cpp
+  audit.cpp
   conversions.cpp
   dispatcher.cpp
   quota_policy.cpp
