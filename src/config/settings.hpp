@@ -77,6 +77,7 @@ struct DaemonSettings {
     std::string tls_certificate_file;
     std::string tls_private_key_file;
     std::uint64_t max_authentication_failures = 0;
+    std::string audit_log;
 
     // [quotas]
     std::uint64_t publish_bytes_per_second = 0;  // 0 = unlimited

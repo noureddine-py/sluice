@@ -114,6 +114,27 @@ principal, on topics, groups and the cluster, by exact name, by prefix
 Every topic grant implies `topic_describe` on the same names, and
 `group_consume` and `group_commit` imply `group_describe`.
 
+**Audit trail.** With `security.audit_log` set, `rivetd` appends one logfmt
+line per security-relevant event to that file (mode 0600, reopened on SIGHUP
+for rotation; `src/server/audit.hpp`):
+
+| Event | Fields |
+| --- | --- |
+| `authenticated` | `principal`, `peer`, `mechanism` |
+| `authentication_failed` | `peer`, `mechanism`, `reason`; the credential is never written |
+| `permission_denied` | `principal`, `peer`, `request`, `resource`, `operation` |
+| `admin` | `principal`, `peer`, `request`, `resource`, `outcome` (`ok` or the error code), `detail` on failure |
+| `security_reloaded`, `quota_policy_reloaded` | the counts loaded |
+| `security_reload_failed`, `quota_policy_reload_failed` | `error` |
+| `audit_started` | `version`, `authentication` |
+
+`admin` covers CreateTopic, DeleteTopic, AlterTopicConfig, CreatePartitions,
+and a CommitOffsets without a member, which is a manual reset of a group's
+positions. Publishes, fetches and group membership traffic are not
+recorded. A line is written before the response it describes is sent. A
+failed write is counted (`rivet_audit_write_failures_total`), is reported
+once in the operational log, and does not fail the request.
+
 **Existence.** The decision is made from the request alone, before the broker
 is asked anything. A principal without permission gets `permission_denied`
 whether or not the topic or group exists. Residual disclosure, accepted:
@@ -177,8 +198,12 @@ length-delimited and an orderly close is announced with Goodbye.
 * **No mutual TLS.** There are no client certificates.
 * **Certificate rotation needs a restart.** The TLS certificate and key are
   read only at startup.
-* **No audit log.** Authorization denials are returned to the client but not
-  logged per request.
+* **The audit log is not tamper-evident.** `security.audit_log` records who
+  authenticated, who was refused what, and every administrative request with
+  its outcome (section 6, "Audit trail"). Anyone who can write the file, the
+  host's root or `rivetd`'s user, can also alter it. Lines are not synced, so
+  an operating-system crash can lose the last ones. Ship the file off the host
+  if it must survive either.
 * **Out of scope.** Compromise of the host or of `rivetd`'s user, side
   channels on the host, and the integrity of the distribution's OpenSSL
   packages.
@@ -195,4 +220,5 @@ length-delimited and an orderly close is announced with Goodbye.
 | `src/server/dispatcher.cpp` | Which permissions each request needs |
 | `src/server/quota_policy.*` | The quota policy file |
 | `src/server/quotas.*` | Publish and fetch quotas per principal and per topic, and the connection cap |
+| `src/server/audit.*` | The audit log |
 | `src/daemon/daemon.cpp` | Loading, SIGHUP reload, transport policy |

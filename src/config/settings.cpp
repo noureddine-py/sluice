@@ -167,6 +167,11 @@ const std::array kOptions = {
     Option{"security.max_authentication_failures", Kind::integer,
            &DaemonSettings::max_authentication_failures, "5", 1, 100, "",
            "Failed Authenticate requests after which a connection is closed."},
+    Option{"security.audit_log", Kind::string, &DaemonSettings::audit_log, "", 0, 0, "",
+           "File that receives one line per authentication, permission denial and "
+           "administrative request, with its outcome (src/server/audit.hpp); reopened on SIGHUP "
+           "for rotation. Empty: no audit log.",
+           true},
     // ---- quotas
     Option{"quotas.publish_bytes_per_second", Kind::size, &DaemonSettings::publish_bytes_per_second,
            "0", 0, 16 * GiB, "",

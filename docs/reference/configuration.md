@@ -79,6 +79,7 @@ Sizes take `B`, `KiB`, `MiB`, `GiB`; durations take `ms`, `s`, `m`, `h`,
 | `tls_certificate_file` | string | (none) |  | PEM certificate chain (server certificate first). With tls_private_key_file, clients must connect with TLS 1.2 or later. |
 | `tls_private_key_file` | string | (none) |  | PEM private key of the TLS certificate. Keep it readable only by rivetd. |
 | `max_authentication_failures` | integer | `5` | 1 – 100 | Failed Authenticate requests after which a connection is closed. |
+| `audit_log` | string | (none) |  | File that receives one line per authentication, permission denial and administrative request, with its outcome (src/server/audit.hpp); reopened on SIGHUP for rotation. Empty: no audit log. |
 
 ## [quotas]
 

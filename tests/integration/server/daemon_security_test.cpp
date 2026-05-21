@@ -2,8 +2,13 @@
 // configuration rules, and a daemon serving authenticated TLS clients whose
 // credentials and ACLs are reloaded in place.
 
+#include <csignal>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
+#include <thread>
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -188,6 +193,64 @@ TEST(DaemonQuotas, AnUnusablePolicyFileStopsStartup) {
     auto started = daemon::Daemon::start(*missing);
     ASSERT_TRUE(started.ok()) << started.error().to_string();
     (*started)->stop();
+}
+
+std::string read_whole(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+TEST(DaemonAudit, WritesTheAuditLogAndReopensItOnSighup) {
+    TempDir dir;
+    const auto audit = dir / "audit.log";
+    auto s = settings(dir, "[security]\naudit_log = \"" + audit.string() + "\"\n");
+    ASSERT_TRUE(s.ok()) << s.error().to_string();
+    auto d = daemon::Daemon::start(*s);
+    ASSERT_TRUE(d.ok()) << d.error().to_string();
+    EXPECT_NE(read_whole(audit).find("event=audit_started"), std::string::npos);
+
+    auto client = TestClient::connect((*d)->port());
+    ASSERT_TRUE(client.ok()) << client.error().to_string();
+    ASSERT_TRUE((*client)->hello().ok());
+    const auto create = [&](const std::string& name) {
+        return (*client)
+            ->call(protocol::CreateTopicRequest{.name = name, .partitions = 1, .config = {}})
+            .ok();
+    };
+    ASSERT_TRUE(create("before"));
+    EXPECT_NE(read_whole(audit).find("request=create_topic resource=topic:before outcome=ok"),
+              std::string::npos)
+        << "development mode audits as 'anonymous'";
+
+    // Rotation as logrotate does it: rename, then SIGHUP.
+    std::filesystem::rename(audit, dir / "audit.log.1");
+    ASSERT_EQ(::kill(::getpid(), SIGHUP), 0);
+    for (int i = 0; i < 400 && !std::filesystem::exists(audit); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_TRUE(std::filesystem::exists(audit)) << "SIGHUP reopened the path";
+    ASSERT_TRUE(create("after"));
+    const std::string rotated = read_whole(dir / "audit.log.1");
+    const std::string current = read_whole(audit);
+    EXPECT_NE(rotated.find("resource=topic:before"), std::string::npos);
+    EXPECT_EQ(rotated.find("resource=topic:after"), std::string::npos);
+    EXPECT_NE(current.find("resource=topic:after"), std::string::npos);
+
+    const std::string metrics = (*d)->metrics().render_prometheus();
+    EXPECT_NE(metrics.find("rivet_audit_events_total 3\n"), std::string::npos) << metrics;
+    EXPECT_NE(metrics.find("rivet_audit_write_failures_total 0\n"), std::string::npos);
+    (*d)->stop();
+}
+
+TEST(DaemonAudit, AnAuditLogThatCannotBeOpenedStopsStartup) {
+    TempDir dir;
+    auto s =
+        settings(dir, "[security]\naudit_log = \"" + (dir / "no" / "audit.log").string() + "\"\n");
+    ASSERT_TRUE(s.ok());
+    const auto refused = daemon::Daemon::start(*s);
+    ASSERT_FALSE(refused.ok());
+    EXPECT_NE(refused.error().message().find("audit log"), std::string::npos)
+        << refused.error().to_string();
 }
 }  // namespace
 }  // namespace rivet::test

@@ -104,6 +104,7 @@ class Daemon {
     std::unique_ptr<server::TokenAuthenticator> authenticator_;
     std::unique_ptr<server::AclAuthorizer> authorizer_;
     std::unique_ptr<asio::ssl::context> tls_;
+    std::unique_ptr<server::AuditLog> audit_;
     std::unique_ptr<server::Server> server_;
     std::unique_ptr<obs::HttpEndpoint> http_;
     std::atomic<bool> stopped_{false};

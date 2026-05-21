@@ -142,6 +142,15 @@ void Daemon::wait_for_reload() {
             return;  // cancelled by stop()
         }
         // Independent: a mistake in one file keeps only that one as it was.
+        // The audit log is reopened first, so the reloads below are recorded
+        // in the new file after a rotation.
+        if (audit_) {
+            if (Status reopened = audit_->reopen(); !reopened.ok()) {
+                obs::log_error("audit_reopen_failed",
+                               {{"error", reopened.error().to_string()},
+                                {"action", "kept writing to the open file"}});
+            }
+        }
         if (Status reloaded = reload_security(); !reloaded.ok()) {
             obs::log_error("security_reload_failed", {{"error", reloaded.error().to_string()},
                                                       {"action", "kept the current files"}});
@@ -195,11 +204,20 @@ Status Daemon::reload_security() {
     }
     // Both files are parsed before either is installed, so a mistake in one
     // leaves both as they were.
-    RIVET_ASSIGN_OR_RETURN(
-        security::CredentialSet credentials,
-        load_policy_file<security::CredentialSet>(settings_.credentials_file, "credentials file"));
-    RIVET_ASSIGN_OR_RETURN(security::AclSet acl,
-                           load_policy_file<security::AclSet>(settings_.acl_file, "ACL file"));
+    Result<security::CredentialSet> loaded_credentials =
+        load_policy_file<security::CredentialSet>(settings_.credentials_file, "credentials file");
+    Result<security::AclSet> loaded_acl =
+        load_policy_file<security::AclSet>(settings_.acl_file, "ACL file");
+    if (!loaded_credentials.ok() || !loaded_acl.ok()) {
+        Error error = !loaded_credentials.ok() ? std::move(loaded_credentials).error()
+                                               : std::move(loaded_acl).error();
+        if (audit_) {
+            audit_->record("security_reload_failed", {{"error", error.to_string()}});
+        }
+        return error;
+    }
+    security::CredentialSet credentials = std::move(loaded_credentials).value();
+    security::AclSet acl = std::move(loaded_acl).value();
     const std::size_t credential_count = credentials.size();
     const std::size_t principal_count = acl.principals();
     // Grants first: a principal added to both files has its grants before it
@@ -209,6 +227,10 @@ Status Daemon::reload_security() {
     authenticator_->replace(std::move(credentials));
     obs::log_info("security_reloaded",
                   {{"credentials", credential_count}, {"acl_principals", principal_count}});
+    if (audit_) {
+        audit_->record("security_reloaded",
+                       {{"credentials", credential_count}, {"acl_principals", principal_count}});
+    }
     return {};
 }
 
@@ -223,10 +245,19 @@ Status Daemon::reload_quota_policy() {
     if (settings_.quota_policy_file.empty() || !server_) {
         return {};
     }
-    RIVET_ASSIGN_OR_RETURN(server::QuotaPolicy policy, load_quota_policy());
-    const std::size_t rules = policy.rules();
-    server_->replace_quota_policy(std::move(policy));
+    Result<server::QuotaPolicy> policy = load_quota_policy();
+    if (!policy.ok()) {
+        if (audit_) {
+            audit_->record("quota_policy_reload_failed", {{"error", policy.error().to_string()}});
+        }
+        return std::move(policy).error();
+    }
+    const std::size_t rules = policy->rules();
+    server_->replace_quota_policy(std::move(policy).value());
     obs::log_info("quota_policy_reloaded", {{"rules", rules}});
+    if (audit_) {
+        audit_->record("quota_policy_reloaded", {{"rules", rules}});
+    }
     return {};
 }
 
@@ -276,6 +307,11 @@ Status Daemon::start_components(const Clock& clock) {
     broker_->start();
 
     RIVET_TRY(start_security(clock));
+    if (!settings_.audit_log.empty()) {
+        RIVET_ASSIGN_OR_RETURN(audit_, server::AuditLog::open(settings_.audit_log, clock));
+        audit_->record("audit_started", {{"version", server::kServerVersion},
+                                         {"authentication", authenticator_ != nullptr}});
+    }
     server::ServerConfig server_config = server_config_from(settings_);
     RIVET_ASSIGN_OR_RETURN(server_config.quotas.policy, load_quota_policy());
     if (!settings_.quota_policy_file.empty()) {
@@ -284,7 +320,8 @@ Status Daemon::start_components(const Clock& clock) {
     RIVET_ASSIGN_OR_RETURN(server_, server::Server::create(server_config, *broker_,
                                                            {.authenticator = authenticator_.get(),
                                                             .authorizer = authorizer_.get(),
-                                                            .tls = tls_.get()}));
+                                                            .tls = tls_.get(),
+                                                            .audit = audit_.get()}));
     server_->start();
     const bool secured = tls_ && authenticator_;
     if (!asio::ip::make_address(settings_.listen_address).is_loopback() && !secured) {
@@ -333,6 +370,13 @@ Status Daemon::start_components(const Clock& clock) {
         w.gauge("rivet_quota_policy_rules", "Rules in the quota policy in force", {},
                 static_cast<double>(q.policy_rules));
         w.gauge("rivet_quota_buckets", "Quota buckets in use", {}, static_cast<double>(q.buckets));
+        if (audit_) {
+            const server::AuditStats a = audit_->stats();
+            w.counter("rivet_audit_events_total", "Lines written to the audit log", {},
+                      static_cast<double>(a.events));
+            w.counter("rivet_audit_write_failures_total", "Audit events that could not be written",
+                      {}, static_cast<double>(a.write_failures));
+        }
     });
 
     admin_work_.emplace(asio::make_work_guard(admin_io_));
