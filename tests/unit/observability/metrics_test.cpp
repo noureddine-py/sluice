@@ -49,6 +49,29 @@ TEST(Metrics, HistogramBucketsAreCumulative) {
     EXPECT_TRUE(contains(text, "rivet_request_duration_seconds_count{type=\"fetch\"} 4\n"));
 }
 
+TEST(Metrics, CollectorsWriteHistogramsTheyOwn) {
+    MetricsRegistry registry;
+    Histogram fast({0.01, 0.1});
+    Histogram slow({0.01, 0.1});
+    fast.observe(0.005);
+    slow.observe(0.05);
+    slow.observe(5.0);
+    registry.add_collector([&](MetricsWriter& w) {
+        w.histogram("x_seconds", "x", {{"kind", "fast"}}, fast);
+        w.histogram("x_seconds", "x", {{"kind", "slow"}}, slow);
+    });
+    const std::string text = registry.render_prometheus();
+    EXPECT_EQ(text.find("# TYPE x_seconds histogram\n"), text.rfind("# TYPE x_seconds histogram\n"))
+        << "one header for the family";
+    EXPECT_NE(text.find("# TYPE x_seconds histogram\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("x_seconds_bucket{kind=\"fast\",le=\"0.01\"} 1\n"), std::string::npos)
+        << text;
+    EXPECT_NE(text.find("x_seconds_bucket{kind=\"slow\",le=\"0.1\"} 1\n"), std::string::npos);
+    EXPECT_NE(text.find("x_seconds_bucket{kind=\"slow\",le=\"+Inf\"} 2\n"), std::string::npos);
+    EXPECT_NE(text.find("x_seconds_count{kind=\"slow\"} 2\n"), std::string::npos);
+    EXPECT_NE(text.find("x_seconds_sum{kind=\"fast\"} 0.005\n"), std::string::npos);
+}
+
 TEST(Metrics, LabelCardinalityIsBounded) {
     MetricsRegistry r(3);
     for (int i = 0; i < 10; ++i) {

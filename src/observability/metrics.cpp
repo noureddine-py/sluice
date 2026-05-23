@@ -67,6 +67,21 @@ std::string format_number(double v) {
     return std::format("{}", v);
 }
 
+// The _bucket, _sum and _count samples of one histogram series.
+void append_histogram(std::string& out, std::string_view name, const Labels& labels,
+                      const Histogram& h) {
+    const std::vector<std::uint64_t> counts = h.cumulative_counts();
+    for (std::size_t i = 0; i < h.upper_bounds().size(); ++i) {
+        out +=
+            std::format("{}_bucket{} {}\n", name,
+                        render_labels(labels, "le", format_number(h.upper_bounds()[i])), counts[i]);
+    }
+    out +=
+        std::format("{}_bucket{} {}\n", name, render_labels(labels, "le", "+Inf"), counts.back());
+    out += std::format("{}_sum{} {}\n", name, render_labels(labels), format_number(h.sum()));
+    out += std::format("{}_count{} {}\n", name, render_labels(labels), h.count());
+}
+
 class TextWriter final : public MetricsWriter {
   public:
     explicit TextWriter(std::string& out) : out_(out) {}
@@ -79,16 +94,24 @@ class TextWriter final : public MetricsWriter {
                  double value) override {
         write(name, "counter", help, labels, value);
     }
+    void histogram(std::string_view name, std::string_view help, const Labels& labels,
+                   const Histogram& value) override {
+        header(name, "histogram", help);
+        append_histogram(out_, name, labels, value);
+    }
 
   private:
-    void write(std::string_view name, std::string_view type, std::string_view help,
-               const Labels& labels, double value) {
-        // Collectors emit every sample of a family together; the header is
-        // written once per family.
+    // Collectors emit every sample of a family together; the header is
+    // written once per family.
+    void header(std::string_view name, std::string_view type, std::string_view help) {
         if (name != last_family_) {
             out_ += std::format("# HELP {} {}\n# TYPE {} {}\n", name, help, name, type);
             last_family_ = std::string(name);
         }
+    }
+    void write(std::string_view name, std::string_view type, std::string_view help,
+               const Labels& labels, double value) {
+        header(name, type, help);
         out_ += std::format("{}{} {}\n", name, render_labels(labels), format_number(value));
     }
 
@@ -223,18 +246,7 @@ std::string MetricsRegistry::render_prometheus() const {
                 out += std::format("{}{} {}\n", name, render_labels(labels), g->value());
             }
             for (const auto& [labels, h] : f.histograms) {
-                const std::vector<std::uint64_t> counts = h->cumulative_counts();
-                for (std::size_t i = 0; i < h->upper_bounds().size(); ++i) {
-                    out += std::format(
-                        "{}_bucket{} {}\n", name,
-                        render_labels(labels, "le", format_number(h->upper_bounds()[i])),
-                        counts[i]);
-                }
-                out += std::format("{}_bucket{} {}\n", name, render_labels(labels, "le", "+Inf"),
-                                   counts.back());
-                out += std::format("{}_sum{} {}\n", name, render_labels(labels),
-                                   format_number(h->sum()));
-                out += std::format("{}_count{} {}\n", name, render_labels(labels), h->count());
+                append_histogram(out, name, labels, *h);
             }
         }
         collectors = collectors_;

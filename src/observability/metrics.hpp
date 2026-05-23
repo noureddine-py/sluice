@@ -87,6 +87,9 @@ class MetricsWriter {
                        double value) = 0;
     virtual void counter(std::string_view name, std::string_view help, const Labels& labels,
                          double value) = 0;
+    // A histogram a component owns; its buckets, sum and count are read now.
+    virtual void histogram(std::string_view name, std::string_view help, const Labels& labels,
+                           const Histogram& value) = 0;
 };
 
 class MetricsRegistry {
