@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "integration/support/server_fixture.hpp"
+#include "observability/metrics.hpp"
 #include "protocol/auth_messages.hpp"
 #include "protocol/envelope.hpp"
 #include "protocol/group_messages.hpp"
@@ -340,6 +341,29 @@ TEST_F(ServerTest, PartitionsAreAddedOverTheWire) {
     const auto listed = client->call(protocol::ListTopicsRequest{.prefix = "ord"});
     ASSERT_TRUE(listed.ok());
     EXPECT_EQ(listed->topics[0].partitions, 3U);
+}
+
+TEST_F(ServerTest, RequestDurationsAreRecordedPerRequestType) {
+    create_topic("timed", 1);
+    std::unique_ptr<TestClient> client = open_session();
+    ASSERT_TRUE(client);
+    ASSERT_TRUE(client->call(protocol::DescribeTopicRequest{.name = "timed"}).ok());
+    EXPECT_EQ(client->call(protocol::DescribeTopicRequest{.name = "missing"}).code(),
+              ErrorCode::unknown_topic);
+    obs::MetricsRegistry registry;
+    registry.add_collector([this](obs::MetricsWriter& w) { server_->collect_metrics(w); });
+    const std::string text = registry.render_prometheus();
+    EXPECT_NE(text.find("# TYPE rivet_request_seconds histogram\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("rivet_request_seconds_count{request=\"create_topic\"} 1\n"),
+              std::string::npos)
+        << text;
+    EXPECT_NE(text.find("rivet_request_seconds_count{request=\"describe_topic\"} 2\n"),
+              std::string::npos)
+        << "failed requests are timed too";
+    EXPECT_NE(text.find("rivet_request_seconds_count{request=\"publish\"} 0\n"), std::string::npos)
+        << "every served type has a series, so rates are defined from the start";
+    EXPECT_EQ(text.find("request=\"hello\""), std::string::npos)
+        << "Hello is the session's, not a dispatched request";
 }
 
 TEST_F(ServerTest, ConsumerGroupsOverTheWire) {

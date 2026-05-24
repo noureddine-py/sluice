@@ -93,6 +93,8 @@ class Server {
     [[nodiscard]] std::uint16_t port() const noexcept { return port_; }
     [[nodiscard]] ServerStats stats() const noexcept;
     [[nodiscard]] QuotaStats quota_stats() const;
+    // Request latency histograms (Dispatcher::collect_metrics).
+    void collect_metrics(obs::MetricsWriter& out) const;
     // Installs a new quota policy for every session at once (quotas.hpp).
     void replace_quota_policy(QuotaPolicy policy);
 

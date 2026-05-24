@@ -291,7 +291,7 @@ class Broker {
     [[nodiscard]] Result<std::shared_ptr<PartitionWorker>> find_partition(
         std::string_view topic, std::uint32_t partition) const;
     [[nodiscard]] TopicDescription describe(const TopicView& view) const;
-    [[nodiscard]] PartitionWorkerOptions worker_options(const catalog::TopicConfig& config) const;
+    [[nodiscard]] PartitionWorkerOptions worker_options(const catalog::TopicConfig& config);
     [[nodiscard]] asio::awaitable<void> sweep_loop();
 
     const BrokerConfig config_;
@@ -301,6 +301,11 @@ class Broker {
     std::unique_ptr<catalog::DataDirectory> dir_;
     std::unique_ptr<catalog::Catalog> catalog_;
     std::unique_ptr<consumer::GroupCoordinator> coordinator_;
+
+    // Latency histograms, rendered by collect_metrics(); thread-safe.
+    obs::Histogram sync_seconds_{obs::latency_buckets()};
+    obs::Histogram ack_seconds_durable_{obs::latency_buckets()};
+    obs::Histogram ack_seconds_written_{obs::latency_buckets()};
 
     std::mutex admin_mu_;  // held only on the pool
     mutable std::shared_mutex topics_mu_;

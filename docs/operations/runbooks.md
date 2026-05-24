@@ -120,10 +120,24 @@ device's error counters. Checksums detect damage; they do not prevent it.
 `rivet_topic_pending_append_bytes` grow; publishes start failing with
 `resource_exhausted` once a partition reaches
 `max_pending_appends_per_partition` or `max_pending_bytes_per_partition`.
+
+Three histograms (buckets from 100 µs to 10 s) separate the disk from the
+rest:
+
+* `rivet_storage_sync_seconds` times each `fdatasync` that had appended data
+  to make durable. A rising p99 here (for example
+  `histogram_quantile(0.99, rate(rivet_storage_sync_seconds_bucket[5m]))`)
+  is the device.
+* `rivet_publish_ack_seconds{level="durable"}` is what an `fsync` publish
+  waits inside the server: validation, its turn, the group commit and the
+  sync. If it rises while the sync histogram does not, look at CPU and
+  queueing instead.
+* `rivet_request_seconds{request}` is the dispatcher's time per request
+  type. A Fetch includes its long-poll wait, so read it against `max_wait`.
+
 `rivet_storage_syncs_total` grows more slowly than
-`rivet_publish_acks_durable_total` (each sync covers many appends: group
-commit), which is expected; a rate of syncs that falls while appends queue
-means each `fdatasync` is taking longer.
+`rivet_publish_acks_durable_total`, since each sync covers many appends
+(group commit). That is expected.
 
 **Check.** Device latency (`iostat -x`, the filesystem's own statistics),
 other workloads on the same device, and that `data_dir` is on a local ext4 or

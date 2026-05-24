@@ -15,6 +15,8 @@
 // concurrently on many strands.
 
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <string_view>
 #include <variant>
 
@@ -25,6 +27,7 @@
 #include "base/bytes.hpp"
 #include "base/clock.hpp"
 #include "broker/broker.hpp"
+#include "observability/metrics.hpp"
 #include "protocol/envelope.hpp"
 #include "protocol/frame.hpp"
 #include "protocol/group_messages.hpp"
@@ -72,6 +75,11 @@ inline constexpr std::uint32_t kFetchResponseOverhead = 4 + 8 + 8 + 4;
 
 class Dispatcher {
   public:
+    // Writes rivet_request_seconds{request}: how long each served request
+    // took in the dispatcher, from its permission check to its response
+    // payload. A Fetch includes its long-poll wait.
+    void collect_metrics(obs::MetricsWriter& out) const;
+
     // `audit` may be null: nothing is audited.
     Dispatcher(broker::Broker& broker, const ServerConfig& config, const Authorizer& authorizer,
                QuotaManager& quotas, AuditSink* audit = nullptr);
@@ -171,6 +179,9 @@ class Dispatcher {
     QuotaManager& quotas_;
     AuditSink* audit_;
     MonoTime started_;
+    // One per served request type, created at construction and never
+    // changed, so recording needs no lock.
+    std::map<protocol::MessageType, std::unique_ptr<obs::Histogram>> request_seconds_;
 };
 
 template <typename Body>

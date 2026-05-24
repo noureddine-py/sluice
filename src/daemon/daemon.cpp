@@ -370,6 +370,7 @@ Status Daemon::start_components(const Clock& clock) {
         w.gauge("rivet_quota_policy_rules", "Rules in the quota policy in force", {},
                 static_cast<double>(q.policy_rules));
         w.gauge("rivet_quota_buckets", "Quota buckets in use", {}, static_cast<double>(q.buckets));
+        server_->collect_metrics(w);
         if (audit_) {
             const server::AuditStats a = audit_->stats();
             w.counter("rivet_audit_events_total", "Lines written to the audit log", {},

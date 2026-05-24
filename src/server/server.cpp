@@ -328,6 +328,10 @@ ServerStats Server::stats() const noexcept {
     };
 }
 
+void Server::collect_metrics(obs::MetricsWriter& out) const {
+    dispatcher_.collect_metrics(out);
+}
+
 QuotaStats Server::quota_stats() const {
     return quotas_.stats();
 }

@@ -237,7 +237,24 @@ Dispatcher::Dispatcher(broker::Broker& broker, const ServerConfig& config,
       authorizer_(authorizer),
       quotas_(quotas),
       audit_(audit),
-      started_(SteadyClock::now()) {}
+      started_(SteadyClock::now()) {
+    for (int t = 1; t < 256; ++t) {
+        const auto type = static_cast<MessageType>(t);
+        if (serves(type)) {
+            request_seconds_.emplace(type,
+                                     std::make_unique<obs::Histogram>(obs::latency_buckets()));
+        }
+    }
+}
+
+void Dispatcher::collect_metrics(obs::MetricsWriter& out) const {
+    for (const auto& [type, histogram] : request_seconds_) {
+        out.histogram("rivet_request_seconds",
+                      "Time the dispatcher spent on a request, from its permission check to its "
+                      "response; a Fetch includes its long-poll wait",
+                      {{"request", std::string(to_string(type))}}, *histogram);
+    }
+}
 
 bool Dispatcher::serves(MessageType type) noexcept {
     switch (type) {
@@ -322,6 +339,26 @@ asio::awaitable<Bytes> Dispatcher::execute(Request& request, Bytes& payload,
 template <typename Message>
 asio::awaitable<Bytes> Dispatcher::run(Message& request, Bytes& payload,
                                        const RequestContext& context) {
+    // Records the duration however the request ends, denials included.
+    class Timer {
+      public:
+        explicit Timer(obs::Histogram* histogram) : histogram_(histogram) {}
+        Timer(const Timer&) = delete;
+        Timer& operator=(const Timer&) = delete;
+        ~Timer() {
+            if (histogram_ != nullptr) {
+                histogram_->observe(
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - started_)
+                        .count());
+            }
+        }
+
+      private:
+        obs::Histogram* histogram_;
+        std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
+    };
+    const auto found = request_seconds_.find(Message::kType);
+    const Timer timer(found == request_seconds_.end() ? nullptr : found->second.get());
     for (const Permission& p : required(request)) {
         const bool allowed =
             p.any ? authorizer_.allows_any(context.principal, p.kind, p.operation)

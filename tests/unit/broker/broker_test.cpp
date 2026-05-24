@@ -620,6 +620,13 @@ TEST_F(BrokerTest, MetricsReportAcksSyncsAndConsumerLag) {
     EXPECT_TRUE(has("rivet_consumer_group_lag_records{group=\"g\",topic=\"t\"} 10"));
     EXPECT_TRUE(has("rivet_ready 1"));
     EXPECT_NE(text.find("# TYPE rivet_storage_syncs_total counter"), std::string::npos);
+    // Latency: every durable acknowledgement and every sync with data was timed.
+    EXPECT_TRUE(has("rivet_publish_ack_seconds_count{level=\"durable\"} 4")) << text;
+    EXPECT_TRUE(has("rivet_publish_ack_seconds_count{level=\"written\"} 0"));
+    EXPECT_NE(text.find("# TYPE rivet_storage_sync_seconds histogram"), std::string::npos);
+    const auto count_at = text.find("rivet_storage_sync_seconds_count ");
+    ASSERT_NE(count_at, std::string::npos);
+    EXPECT_GE(std::stoull(text.substr(count_at + 33)), 1U) << "at least one timed sync";
 }
 
 }  // namespace

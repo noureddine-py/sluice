@@ -37,6 +37,7 @@
 
 #include "broker/data_notifier.hpp"
 #include "broker/producer_state.hpp"
+#include "observability/metrics.hpp"
 #include "storage/partition_log.hpp"
 
 namespace rivet::broker {
@@ -67,6 +68,9 @@ struct PartitionWorkerOptions {
     std::uint64_t checkpoint_bytes = 8ULL << 20U;
     storage::RetentionPolicy retention;
     ProducerLimits producers{};
+    // Receives the duration of every sync that had data to sync; may be
+    // null. Shared by the partitions of a broker.
+    obs::Histogram* sync_seconds = nullptr;
 };
 
 // Cumulative per-partition counters, read by the metrics collector. Relaxed

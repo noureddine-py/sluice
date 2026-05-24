@@ -193,7 +193,14 @@ void PartitionWorker::run_sync() {
     const std::uint64_t epoch = ++started_sync_epoch_;
     if (!failed_sync_epoch_) {
         counters_.syncs.fetch_add(1, std::memory_order_relaxed);
-        if (Status synced = log_->sync(); !synced.ok()) {
+        const bool had_data = log_->has_unsynced_data();
+        const auto started = std::chrono::steady_clock::now();
+        const Status synced = log_->sync();
+        if (had_data && options_.sync_seconds != nullptr) {
+            options_.sync_seconds->observe(
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+        }
+        if (!synced.ok()) {
             counters_.sync_failures.fetch_add(1, std::memory_order_relaxed);
             failed_sync_epoch_ = epoch;
             sync_error_ = synced.error().message();

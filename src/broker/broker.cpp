@@ -112,9 +112,10 @@ Status Broker::recover(BrokerRecovery& recovery) {
     return {};
 }
 
-PartitionWorkerOptions Broker::worker_options(const catalog::TopicConfig& config) const {
+PartitionWorkerOptions Broker::worker_options(const catalog::TopicConfig& config) {
     PartitionWorkerOptions options = config_.partition;
     options.retention = config.retention_policy();
+    options.sync_seconds = &sync_seconds_;
     return options;
 }
 
@@ -423,6 +424,7 @@ std::vector<catalog::TopicInfo> Broker::list_topics(std::string_view prefix) con
 
 asio::awaitable<Result<AppendAck>> Broker::publish(std::string topic, std::uint32_t partition,
                                                    Bytes batch) {
+    const auto received = std::chrono::steady_clock::now();
     RIVET_ASSIGN_OR_CO_RETURN(const TopicView view, find_view(topic));
     if (partition >= view.partitions->size()) {
         co_return make_error(ErrorCode::unknown_partition, "topic '{}' has {} partitions, not {}",
@@ -454,7 +456,16 @@ asio::awaitable<Result<AppendAck>> Broker::publish(std::string topic, std::uint3
         }));
     const std::uint64_t turn = *guard.turn;
     guard.turn.reset();
-    co_return co_await worker->submit_append(turn, std::move(batch), header);
+    Result<AppendAck> ack = co_await worker->submit_append(turn, std::move(batch), header);
+    if (ack.ok()) {
+        // Validation, the append turn, the group commit and, for fsync
+        // topics, the fdatasync: what the client waits for, less the network.
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - received).count();
+        (ack->level == AckLevel::durable ? ack_seconds_durable_ : ack_seconds_written_)
+            .observe(seconds);
+    }
+    co_return ack;
 }
 
 asio::awaitable<Result<FetchResult>> Broker::fetch(std::string topic, std::uint32_t partition,
@@ -764,6 +775,16 @@ void Broker::collect_metrics(obs::MetricsWriter& out) const {
               catalog_->failed() ? 1 : 0);
     out.gauge("rivet_incarnation", "Server incarnation number", {},
               static_cast<double>(h.incarnation));
+
+    out.histogram("rivet_storage_sync_seconds",
+                  "Duration of fdatasync calls that had appended data to make durable", {},
+                  sync_seconds_);
+    out.histogram("rivet_publish_ack_seconds",
+                  "Time from a publish reaching the broker to its acknowledgement, by level",
+                  {{"level", "durable"}}, ack_seconds_durable_);
+    out.histogram("rivet_publish_ack_seconds",
+                  "Time from a publish reaching the broker to its acknowledgement, by level",
+                  {{"level", "written"}}, ack_seconds_written_);
 }
 
 ProducerIdentity Broker::init_producer() {
