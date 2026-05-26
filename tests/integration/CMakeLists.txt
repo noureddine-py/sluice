@@ -4,6 +4,7 @@ rivet_add_gtest(rivet_server_test
   LABEL integration
   TIMEOUT 120
   SOURCES
+    server/audit_review_test.cpp
     server/audit_test.cpp
     server/conversions_test.cpp
     server/daemon_security_test.cpp
