@@ -33,6 +33,20 @@ TEST(LogFormat, QuotesAndEscapesUnsafeValues) {
     EXPECT_EQ(line.find('\n'), std::string::npos) << "one event is always one line";
 }
 
+TEST(LogFormat, EveryByteOutsidePrintableAsciiIsEscaped) {
+    // U+2028 (line separator), a bidi override, U+0085 and an invalid byte.
+    const std::string line = Logger::format(0, LogLevel::info, "e",
+                                            {{"name",
+                                              "a\xe2\x80\xa8"
+                                              "b\xe2\x80\xae\xc2\x85\xff"}});
+    EXPECT_NE(line.find(R"(name="a\xe2\x80\xa8b\xe2\x80\xae\xc2\x85\xff")"), std::string::npos)
+        << line;
+    for (const char c : line) {
+        const auto b = static_cast<unsigned char>(c);
+        EXPECT_TRUE(b >= 0x20 && b < 0x7F) << "byte 0x" << std::hex << unsigned{b};
+    }
+}
+
 TEST(LogFormat, RedactedValuesNeverAppear) {
     const std::string line = Logger::format(0, LogLevel::info, "auth_failed",
                                             {{"principal", "svc"}, {"token", Redacted{}}});

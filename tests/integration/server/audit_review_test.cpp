@@ -200,7 +200,7 @@ TEST_F(AuditReviewTest, ClientTextCannotStartOrEndALine) {
 // Log viewers and shippers that treat those as line breaks, or render bidi
 // controls, show a forged line; pipelines that expect UTF-8 reject invalid
 // bytes. Asked for: every byte outside printable ASCII escaped (as \xNN).
-TEST_F(AuditReviewTest, DISABLED_BytesOutsideAsciiAreEscaped) {
+TEST_F(AuditReviewTest, BytesOutsideAsciiAreEscaped) {
     start();
     std::unique_ptr<TestClient> stranger = open_session();
     ASSERT_TRUE(stranger);

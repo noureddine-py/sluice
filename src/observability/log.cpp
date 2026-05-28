@@ -14,7 +14,8 @@ bool needs_quotes(std::string_view v) {
         return true;
     }
     for (const char c : v) {
-        if (c <= ' ' || c == '"' || c == '=' || c == '\\' || c == 0x7F) {
+        const auto b = static_cast<unsigned char>(c);
+        if (b <= ' ' || b >= 0x7F || c == '"' || c == '=' || c == '\\') {
             return true;
         }
     }
@@ -45,8 +46,14 @@ void append_value(std::string& out, std::string_view v) {
                 out += "\\t";
                 break;
             default:
-                if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F) {
-                    out += std::format("\\x{:02x}", static_cast<unsigned char>(c));
+                // Only printable ASCII is written as is. Everything else,
+                // including every byte of a multi-byte UTF-8 sequence, is
+                // escaped: U+2028, U+0085 or a bidi override could otherwise
+                // make a viewer show a line break or reordered text that is
+                // not in the log, and invalid UTF-8 would make strict
+                // pipelines drop the line.
+                if (const auto b = static_cast<unsigned char>(c); b < 0x20 || b >= 0x7F) {
+                    out += std::format("\\x{:02x}", b);
                 } else {
                     out += c;
                 }

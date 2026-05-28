@@ -5,6 +5,11 @@
 // Events are snake_case identifiers; fields carry the variable parts so logs
 // stay greppable and machine-parseable.
 //
+// Values are written as is when they are printable ASCII without spaces,
+// quotes, '=' or backslashes; otherwise quoted, with \", \\, \n, \r, \t and
+// \xNN for every other byte outside 0x20..0x7E. A line is therefore always
+// printable ASCII, and client-supplied text cannot end it or appear to.
+//
 // Rules: never log credentials or record payloads (use Redacted for any value
 // derived from a secret); do not log per-message events on hot paths.
 //
