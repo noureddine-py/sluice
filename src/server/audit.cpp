@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <string>
+#include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
 
@@ -19,22 +20,42 @@ Result<int> open_for_append(const std::filesystem::path& path) {
                           "cannot open the audit log {}: {}", path.string(),
                           std::generic_category().message(err));
     }
+    // O_CREAT's mode applies only to a file it creates. One that existed,
+    // say created by log rotation with 0644, is made private too.
+    if (::fchmod(fd, 0600) != 0) {
+        const int err = errno;
+        (void)::close(fd);
+        return make_error(ErrorCode::io_error,
+                          "cannot make the audit log {} readable by its owner only: {}",
+                          path.string(), std::generic_category().message(err));
+    }
     return fd;
 }
 
-// Writes all of `line`; false if the kernel refused any of it.
-bool write_all(int fd, std::string_view line) noexcept {
-    while (!line.empty()) {
-        const ssize_t n = ::write(fd, line.data(), line.size());
+struct Written {
+    std::size_t bytes = 0;
+    int error = 0;  // 0: all of it
+};
+
+// Writes all of `data`, in as many write(2) calls as the kernel needs.
+Written write_all(int fd, std::string_view data) noexcept {
+    Written w;
+    while (w.bytes < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + w.bytes, data.size() - w.bytes);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
             }
-            return false;
+            w.error = errno;
+            return w;
         }
-        line.remove_prefix(static_cast<std::size_t>(n));
+        if (n == 0) {
+            w.error = EIO;  // no progress; never loop on it
+            return w;
+        }
+        w.bytes += static_cast<std::size_t>(n);
     }
-    return true;
+    return w;
 }
 
 }  // namespace
@@ -57,6 +78,7 @@ void AuditLog::record(std::string_view event, std::initializer_list<obs::Field> 
     try {
         line = obs::Logger::format(clock_.wall_time_ms(), obs::LogLevel::info, event, fields);
         line.push_back('\n');
+        line.reserve(line.size() + 1);  // room for a leading newline after a torn write
     } catch (...) {
         // Allocation failure: nothing sensible to write.
         write_failures_.fetch_add(1, std::memory_order_relaxed);
@@ -67,9 +89,19 @@ void AuditLog::record(std::string_view event, std::initializer_list<obs::Field> 
     int error = 0;
     {
         const std::scoped_lock lock(mu_);
-        // One write per line under the lock, so lines never interleave.
-        written = write_all(fd_, line);
-        error = written ? 0 : errno;
+        // A failed write that got part of its line out left the file without
+        // a final newline; start this line on a new one, or it would be
+        // read as part of that fragment.
+        if (torn_) {
+            line.insert(line.begin(), '\n');
+        }
+        // Lines are written whole under the lock, so they never interleave.
+        const Written w = write_all(fd_, line);
+        written = w.error == 0;
+        error = w.error;
+        if (w.bytes > 0) {
+            torn_ = line[w.bytes - 1] != '\n';
+        }
         first_failure = !written && !failing_;
         failing_ = !written;
     }
@@ -80,9 +112,18 @@ void AuditLog::record(std::string_view event, std::initializer_list<obs::Field> 
     write_failures_.fetch_add(1, std::memory_order_relaxed);
     if (first_failure) {
         // Once per run of failures, so a full disk does not flood the log.
-        obs::log_error("audit_write_failed", {{"file", path_.string()},
-                                              {"audit_event", event},
-                                              {"error", std::generic_category().message(error)}});
+        // Reporting allocates; see the catch for what happens without memory.
+        try {
+            obs::log_error("audit_write_failed",
+                           {{"file", path_.string()},
+                            {"audit_event", event},
+                            {"error", std::generic_category().message(error)}});
+        } catch (...) {
+            // Without memory to format the report, a fixed one, which needs
+            // none.
+            constexpr std::string_view kFallback = "rivetd: an audit log write failed\n";
+            (void)::write(STDERR_FILENO, kFallback.data(), kFallback.size());
+        }
     }
 }
 

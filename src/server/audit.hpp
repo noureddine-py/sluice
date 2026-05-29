@@ -19,9 +19,14 @@
 //
 // A line is written with write(2) before the response to the request it
 // describes is sent, but not synced: an operating-system crash can lose the
-// last lines, as it can lose the operational log. The file is opened with
-// O_APPEND and mode 0600, and reopened at its path on SIGHUP so that log
-// rotation works by renaming the file and signalling rivetd.
+// last lines, as it can lose the operational log. A write cut short (a full
+// disk) leaves a fragment; the next line starts after a newline, so a
+// fragment never merges with a whole line. The file is opened with O_APPEND
+// and made mode 0600 whether or not it existed, and reopened at its path on
+// SIGHUP so that log rotation works by renaming the file and signalling
+// rivetd. Writes are synchronous: the path should be a regular file on a
+// local filesystem, since a stalled destination (a FIFO without a reader, a
+// hung network mount) stalls the requests that record events.
 //
 // Thread-safe.
 
@@ -87,6 +92,9 @@ class AuditLog final : public AuditSink {
     std::atomic<std::uint64_t> events_{0};
     std::atomic<std::uint64_t> write_failures_{0};
     bool failing_ = false;  // guarded by mu_: the last write failed
+    // Guarded by mu_: the file ends inside a line, after a write cut short.
+    // Kept across reopen(), which may reopen the same file.
+    bool torn_ = false;
 };
 
 }  // namespace rivet::server

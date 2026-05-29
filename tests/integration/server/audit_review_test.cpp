@@ -288,7 +288,7 @@ TEST_F(AuditReviewTest, DISABLED_AdminLinesRecordTheChangeRequested) {
 // partial line without its newline, and the next successful line is
 // appended to it: one merged line holding two events, which parsers read as
 // one. Asked for: the next write after a short one starts a new line.
-TEST(AuditLogReview, DISABLED_AShortWriteDoesNotMergeWithTheNextLine) {
+TEST(AuditLogReview, AShortWriteDoesNotMergeWithTheNextLine) {
     TempDir dir;
     const std::filesystem::path path = dir / "audit.log";
     // In a child, because the file size limit applies to the whole process.
@@ -328,7 +328,7 @@ TEST(AuditLogReview, DISABLED_AShortWriteDoesNotMergeWithTheNextLine) {
 // rivetd creates. An existing file keeps its mode, including one that log
 // rotation created (logrotate's `create 0644`, for example), so the audit
 // trail can be readable by every local user without notice.
-TEST(AuditLogReview, DISABLED_AnExistingFileIsMadePrivate) {
+TEST(AuditLogReview, AnExistingFileIsMadePrivate) {
     TempDir dir;
     const std::filesystem::path path = dir / "audit.log";
     std::ofstream(path) << "";
