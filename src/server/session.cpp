@@ -299,6 +299,15 @@ void Session::on_frame(protocol::Frame frame) {
         return;
     }
     if (!authenticated_) {
+        if (env_.audit != nullptr && !audited_unauthenticated_) {
+            audited_unauthenticated_ = true;
+            const Result<Request> attempted = Dispatcher::decode(header.type, frame.payload);
+            env_.audit->record("unauthenticated_request",
+                               {{"peer", transport_->peer()},
+                                {"request", to_string(header.type)},
+                                {"resource", attempted.ok() ? Dispatcher::resource_of(*attempted)
+                                                            : std::string("(malformed)")}});
+        }
         respond(header, error_payload(make_error(ErrorCode::unauthenticated,
                                                  "authenticate before sending {}",
                                                  to_string(header.type))));
@@ -384,6 +393,12 @@ void Session::on_authenticate(const protocol::Frame& frame) {
         }
         respond(frame.header, error_payload(principal.error()));
         if (authentication_failures_ >= env_.config.max_authentication_failures) {
+            if (env_.audit != nullptr) {
+                env_.audit->record("authentication_lockout",
+                                   {{"peer", transport_->peer()},
+                                    {"failures", authentication_failures_},
+                                    {"action", "connection closed"}});
+            }
             fail(make_error(ErrorCode::unauthenticated, "too many failed authentication attempts"));
         }
         return;
@@ -396,6 +411,11 @@ void Session::on_authenticate(const protocol::Frame& frame) {
         return;
     }
     if (Status admitted = admit_principal(*principal); !admitted.ok()) {
+        if (env_.audit != nullptr) {
+            env_.audit->record("authentication_refused", {{"principal", principal->name},
+                                                          {"peer", transport_->peer()},
+                                                          {"reason", admitted.error().message()}});
+        }
         respond(frame.header, error_payload(admitted.error()));
         begin_close({.goodbye = std::nullopt, .cancel_long_polls = true});
         return;

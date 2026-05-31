@@ -183,6 +183,10 @@ class Session : public std::enable_shared_from_this<Session> {
     std::uint32_t client_max_payload_ = protocol::kHandshakePayloadLimit;
     bool authenticated_ = false;
     unsigned authentication_failures_ = 0;
+    // The first request refused for want of authentication is audited; the
+    // rest on the same connection are only answered, so one connection
+    // cannot flood the audit log.
+    bool audited_unauthenticated_ = false;
     Principal principal_;
     bool counted_principal_ = false;  // principal_ holds a connection of its quota
 

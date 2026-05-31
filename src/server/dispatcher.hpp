@@ -88,6 +88,11 @@ class Dispatcher {
     // are handled by the session; Goodbye is never a request.
     [[nodiscard]] static bool serves(protocol::MessageType type) noexcept;
 
+    // The resource a request names, as the audit log writes it ("topic:orders",
+    // "group:billing", "cluster"), from the first permission it needs; empty
+    // if it needs none.
+    [[nodiscard]] static std::string resource_of(const Request& request);
+
     // Decodes the body of a served request; protocol_error if malformed.
     // Views in the result (a Publish batch) alias `body`.
     [[nodiscard]] static Result<Request> decode(protocol::MessageType type, ByteSpan body);

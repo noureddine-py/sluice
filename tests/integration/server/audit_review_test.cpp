@@ -224,7 +224,7 @@ TEST_F(AuditReviewTest, BytesOutsideAsciiAreEscaped) {
 // dispatcher, so it is not audited. An unauthenticated client trying
 // DeleteTopic leaves no line, although "who was refused what" is the
 // audit log's purpose (threat-model.md section 9).
-TEST_F(AuditReviewTest, DISABLED_UnauthenticatedRequestsAreAudited) {
+TEST_F(AuditReviewTest, UnauthenticatedRequestsAreAudited) {
     start();
     std::unique_ptr<TestClient> anonymous = open_session();
     ASSERT_TRUE(anonymous);
@@ -239,7 +239,7 @@ TEST_F(AuditReviewTest, DISABLED_UnauthenticatedRequestsAreAudited) {
 // Finding: closing a connection after max_authentication_failures is not
 // audited. The individual failures are, but nothing says the server acted
 // on them.
-TEST_F(AuditReviewTest, DISABLED_ALockOutIsAudited) {
+TEST_F(AuditReviewTest, ALockOutIsAudited) {
     server::ServerConfig config = test_config();
     config.max_authentication_failures = 2;
     start(config);
@@ -255,6 +255,27 @@ TEST_F(AuditReviewTest, DISABLED_ALockOutIsAudited) {
     EXPECT_THAT(audit_lines(), Contains(HasSubstr("lock")))
         << "expected an event for the closed connection:\n"
         << read_text(path_);
+}
+
+// Added with the fix for finding 6 (Hassan): a valid credential refused
+// at the principal's connection limit is audited.
+TEST_F(AuditReviewTest, AnAdmissionRefusalIsAudited) {
+    server::ServerConfig config = test_config();
+    config.quotas.max_connections_per_principal = 1;
+    start(config);
+    std::unique_ptr<TestClient> first = session_as("ops");
+    ASSERT_TRUE(first);
+    std::unique_ptr<TestClient> second = open_session();
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second
+                  ->call(protocol::AuthenticateRequest{.mechanism = "token",
+                                                       .credential = to_bytes(tokens_["ops"])})
+                  .code(),
+              ErrorCode::resource_exhausted);
+    const auto refused = with("authentication_refused");
+    ASSERT_EQ(refused.size(), 1U) << read_text(path_);
+    EXPECT_THAT(refused[0], AllOf(HasSubstr("principal=ops"), HasSubstr("peer=127.0.0.1:"),
+                                  HasSubstr("connections")));
 }
 
 // Finding: an admin line says what was asked of which resource, not what

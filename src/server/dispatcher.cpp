@@ -187,12 +187,25 @@ std::optional<std::string> audited_resource(const Message& request) {
     return std::nullopt;
 }
 
-std::string resource_of(const Permission& p) {
+std::string resource_name(const Permission& p) {
     if (p.kind == ResourceKind::cluster) {
         return "cluster";
     }
     return std::format("{}:{}", to_string(p.kind), p.any ? "*" : p.name);
 }
+
+}  // namespace
+
+std::string Dispatcher::resource_of(const Request& request) {
+    return std::visit(
+        [](const auto& message) {
+            const Permissions needed = required(message);
+            return needed.empty() ? std::string() : resource_name(needed.front());
+        },
+        request);
+}
+
+namespace {
 
 template <typename Message>
 Result<Request> decode_as(ByteSpan body) {
@@ -368,7 +381,7 @@ asio::awaitable<Bytes> Dispatcher::run(Message& request, Bytes& payload,
                 audit_->record("permission_denied", {{"principal", context.principal.name},
                                                      {"peer", context.peer},
                                                      {"request", to_string(Message::kType)},
-                                                     {"resource", resource_of(p)},
+                                                     {"resource", resource_name(p)},
                                                      {"operation", to_string(p.operation)}});
             }
             co_return error_payload(denied(context.principal, p));
