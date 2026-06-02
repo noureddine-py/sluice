@@ -282,7 +282,7 @@ TEST_F(AuditReviewTest, AnAdmissionRefusalIsAudited) {
 // was changed: not the new partition count, not the configuration altered,
 // not the positions a manual reset set. "Who reset group billing to what"
 // cannot be answered from the log.
-TEST_F(AuditReviewTest, DISABLED_AdminLinesRecordTheChangeRequested) {
+TEST_F(AuditReviewTest, AdminLinesRecordTheChangeRequested) {
     start();
     std::unique_ptr<TestClient> ops = session_as("ops");
     ASSERT_TRUE(ops);

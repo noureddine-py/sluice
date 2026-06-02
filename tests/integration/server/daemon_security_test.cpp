@@ -218,7 +218,8 @@ TEST(DaemonAudit, WritesTheAuditLogAndReopensItOnSighup) {
             .ok();
     };
     ASSERT_TRUE(create("before"));
-    EXPECT_NE(read_whole(audit).find("request=create_topic resource=topic:before outcome=ok"),
+    EXPECT_NE(read_whole(audit).find(
+                  "request=create_topic resource=topic:before change=\"partitions=1\" outcome=ok"),
               std::string::npos)
         << "development mode audits as 'anonymous'";
 

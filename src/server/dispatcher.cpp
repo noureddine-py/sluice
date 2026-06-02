@@ -187,6 +187,56 @@ std::optional<std::string> audited_resource(const Message& request) {
     return std::nullopt;
 }
 
+// The settings a request sets, as "key=value" pairs in field order.
+std::string overrides_text(const protocol::TopicConfigOverrides& c) {
+    std::string out;
+    const auto add = [&out](std::string_view key, const auto& value) {
+        if (value) {
+            out += std::format("{}{}={}", out.empty() ? "" : " ", key, *value);
+        }
+    };
+    if (c.durability) {
+        out += std::format("{}durability={}", out.empty() ? "" : " ",
+                           *c.durability == protocol::Durability::fsync ? "fsync" : "os-buffered");
+    }
+    add("retention_ms", c.retention_ms);
+    add("retention_bytes", c.retention_bytes);
+    add("segment_bytes", c.segment_bytes);
+    add("segment_ms", c.segment_ms);
+    add("max_batch_bytes", c.max_batch_bytes);
+    return out;
+}
+
+// At most this many positions of a manual reset are spelled out.
+constexpr std::size_t kAuditedPositions = 8;
+
+// What an administrative request asks to change, for the audit log: enough
+// to answer "who set what". Empty for a deletion, whose effect is the name.
+template <typename Message>
+std::string audited_change(const Message& request) {
+    if constexpr (std::is_same_v<Message, protocol::CreateTopicRequest>) {
+        const std::string settings = overrides_text(request.config);
+        return std::format("partitions={}{}{}", request.partitions, settings.empty() ? "" : " ",
+                           settings);
+    } else if constexpr (std::is_same_v<Message, protocol::CreatePartitionsRequest>) {
+        return std::format("partitions={}", request.partitions);
+    } else if constexpr (std::is_same_v<Message, protocol::AlterTopicConfigRequest>) {
+        return overrides_text(request.config);
+    } else if constexpr (std::is_same_v<Message, protocol::CommitOffsetsRequest>) {
+        std::string out;
+        for (std::size_t i = 0; i < request.entries.size() && i < kAuditedPositions; ++i) {
+            const protocol::CommitEntry& e = request.entries[i];
+            out += std::format("{}{}/{} offset={}", i == 0 ? "" : ", ", e.topic, e.partition,
+                               e.offset);
+        }
+        if (request.entries.size() > kAuditedPositions) {
+            out += std::format(", and {} more", request.entries.size() - kAuditedPositions);
+        }
+        return out;
+    }
+    return {};
+}
+
 std::string resource_name(const Permission& p) {
     if (p.kind == ResourceKind::cluster) {
         return "cluster";
@@ -399,6 +449,7 @@ asio::awaitable<Bytes> Dispatcher::run(Message& request, Bytes& payload,
     // Read before handle(), which may move parts of the request away.
     const std::optional<std::string> audited =
         audit_ != nullptr ? audited_resource(request) : std::nullopt;
+    const std::string change = audited ? audited_change(request) : std::string();
     auto response = co_await handle(request, payload, context);
     if (audited) {
         if (response.ok()) {
@@ -406,12 +457,14 @@ asio::awaitable<Bytes> Dispatcher::run(Message& request, Bytes& payload,
                                      {"peer", context.peer},
                                      {"request", to_string(Message::kType)},
                                      {"resource", *audited},
+                                     {"change", change},
                                      {"outcome", "ok"}});
         } else {
             audit_->record("admin", {{"principal", context.principal.name},
                                      {"peer", context.peer},
                                      {"request", to_string(Message::kType)},
                                      {"resource", *audited},
+                                     {"change", change},
                                      {"outcome", to_string(response.code())},
                                      {"detail", response.error().message()}});
         }
