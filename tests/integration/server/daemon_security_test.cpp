@@ -240,7 +240,26 @@ TEST(DaemonAudit, WritesTheAuditLogAndReopensItOnSighup) {
     const std::string metrics = (*d)->metrics().render_prometheus();
     EXPECT_NE(metrics.find("rivet_audit_events_total 3\n"), std::string::npos) << metrics;
     EXPECT_NE(metrics.find("rivet_audit_write_failures_total 0\n"), std::string::npos);
+
+    // A reopen that fails keeps the open file and says so in it.
+    std::filesystem::rename(audit, dir / "audit.log.2");
+    std::filesystem::permissions(dir.path(), std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::remove);
+    ASSERT_EQ(::kill(::getpid(), SIGHUP), 0);
+    bool noted = false;
+    for (int i = 0; i < 400 && !noted; ++i) {
+        noted =
+            read_whole(dir / "audit.log.2").find("event=audit_reopen_failed") != std::string::npos;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::filesystem::permissions(dir.path(), std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::add);
+    EXPECT_TRUE(noted) << read_whole(dir / "audit.log.2");
+    EXPECT_FALSE(std::filesystem::exists(audit));
+
     (*d)->stop();
+    EXPECT_NE(read_whole(dir / "audit.log.2").find("event=audit_stopped"), std::string::npos)
+        << "an orderly stop is the last line";
 }
 
 TEST(DaemonAudit, AnAuditLogThatCannotBeOpenedStopsStartup) {

@@ -115,25 +115,53 @@ Every topic grant implies `topic_describe` on the same names, and
 `group_consume` and `group_commit` imply `group_describe`.
 
 **Audit trail.** With `security.audit_log` set, `rivetd` appends one logfmt
-line per security-relevant event to that file (mode 0600, reopened on SIGHUP
-for rotation; `src/server/audit.hpp`):
+line per security-relevant event to that file (`src/server/audit.hpp`). The
+file is made mode 0600 whenever it is opened, whoever created it, and is
+reopened at its path on SIGHUP for rotation. Writes are synchronous, so use a
+regular file on a local filesystem: a FIFO without a reader or a hung network
+mount would stall the requests that record events.
 
 | Event | Fields |
 | --- | --- |
 | `authenticated` | `principal`, `peer`, `mechanism` |
 | `authentication_failed` | `peer`, `mechanism`, `reason`; the credential is never written |
+| `authentication_lockout` | `peer`, `failures`, `action`: the connection closed at `max_authentication_failures` |
+| `authentication_refused` | `principal`, `peer`, `reason`: a valid credential over `max_connections_per_principal` |
+| `unauthenticated_request` | `peer`, `request`, `resource`: the first request of a connection that has not authenticated |
 | `permission_denied` | `principal`, `peer`, `request`, `resource`, `operation` |
-| `admin` | `principal`, `peer`, `request`, `resource`, `outcome` (`ok` or the error code), `detail` on failure |
+| `admin` | `principal`, `peer`, `request`, `resource`, `change`, `outcome` (`ok` or the error code), `detail` on failure |
 | `security_reloaded`, `quota_policy_reloaded` | the counts loaded |
-| `security_reload_failed`, `quota_policy_reload_failed` | `error` |
-| `audit_started` | `version`, `authentication` |
+| `security_reload_failed`, `quota_policy_reload_failed`, `audit_reopen_failed` | `error` |
+| `audit_started`, `audit_stopped` | `version` and `authentication`; `reason` |
 
-`admin` covers CreateTopic, DeleteTopic, AlterTopicConfig, CreatePartitions,
-and a CommitOffsets without a member, which is a manual reset of a group's
-positions. Publishes, fetches and group membership traffic are not
-recorded. A line is written before the response it describes is sent. A
-failed write is counted (`rivet_audit_write_failures_total`), is reported
-once in the operational log, and does not fail the request.
+* **`admin`** covers CreateTopic, DeleteTopic, AlterTopicConfig,
+  CreatePartitions, and a CommitOffsets without a member, which is a manual
+  reset of a group's positions.
+  * `change` is what the request asks for: the partition count and the
+    settings set, or the positions a reset sets, with at most eight spelled
+    out.
+  * A denied administrative request appears as `permission_denied`, not as
+    `admin`.
+* **`audit_stopped`** is the last line of an orderly shutdown. Without it,
+  a file ends in a crash or was cut.
+* **Not recorded:**
+  * publishes, fetches and group membership traffic;
+  * requests after the first on an unauthenticated connection, so that one
+    connection cannot flood the file;
+  * request bodies that do not decode, which are answered and the
+    connection closed;
+  * offline changes made by `rivet-admin` (`restore`, `repair`) while
+    `rivetd` is stopped, which print their own reports.
+* **Writing.** A line is written before the response it describes is sent.
+  * A failed write is counted (`rivet_audit_write_failures_total`), is
+    reported once in the operational log, and does not fail the request.
+  * A write cut short by a full disk leaves a fragment. The next line
+    starts on a new line, so the fragment never merges with an event.
+* **Reading.** Parse the file as logfmt; don't grep it. Every value
+  outside printable ASCII is escaped, so a line is always one line.
+  However, a quoted value may hold client-supplied text such as
+  `event=admin`, which a plain substring search would match. The event is
+  the third field of each line.
 
 **Existence.** The decision is made from the request alone, before the broker
 is asked anything. A principal without permission gets `permission_denied`
@@ -198,12 +226,17 @@ length-delimited and an orderly close is announced with Goodbye.
 * **No mutual TLS.** There are no client certificates.
 * **Certificate rotation needs a restart.** The TLS certificate and key are
   read only at startup.
-* **The audit log is not tamper-evident.** `security.audit_log` records who
-  authenticated, who was refused what, and every administrative request with
-  its outcome (section 6, "Audit trail"). Anyone who can write the file, the
-  host's root or `rivetd`'s user, can also alter it. Lines are not synced, so
-  an operating-system crash can lose the last ones. Ship the file off the host
-  if it must survive either.
+* **The audit log is not tamper-evident, and not complete.**
+  `security.audit_log` records:
+  * authentication;
+  * refusals: permission denials, lock-outs, connection-limit refusals,
+    and the first unauthenticated request of each connection;
+  * every administrative request, with what it asked for and its outcome
+    (section 6, "Audit trail", which also lists what is not recorded).
+
+  Anyone who can write the file, the host's root or `rivetd`'s user, can
+  also alter it. Lines are not synced, so an operating-system crash can
+  lose the last ones. Ship the file off the host if it must survive either.
 * **Out of scope.** Compromise of the host or of `rivetd`'s user, side
   channels on the host, and the integrity of the distribution's OpenSSL
   packages.

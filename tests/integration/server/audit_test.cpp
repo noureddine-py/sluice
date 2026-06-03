@@ -85,11 +85,20 @@ class CapturingAudit final : public server::AuditSink {
         const std::scoped_lock lock(mu_);
         return lines_;
     }
+    // Lines whose event is `event`. The event is the third field of every
+    // line; matching " event=..." anywhere would also match client text
+    // quoted inside a value (Noureddine Mermoune's review).
     std::vector<std::string> with(std::string_view event) const {
         std::vector<std::string> out;
         for (const std::string& line : lines()) {
-            if (line.find(" event=" + std::string(event) + " ") != std::string::npos
-                || line.ends_with(" event=" + std::string(event))) {
+            const std::size_t level = line.find(" level=");
+            const std::size_t at = line.find(" event=", level);
+            if (level == std::string::npos || at == std::string::npos
+                || at != line.find(' ', level + 1)) {
+                continue;  // not the field right after level=
+            }
+            const std::size_t begin = at + std::string_view(" event=").size();
+            if (line.substr(begin, line.find(' ', begin) - begin) == event) {
                 out.push_back(line);
             }
         }

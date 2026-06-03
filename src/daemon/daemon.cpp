@@ -149,6 +149,8 @@ void Daemon::wait_for_reload() {
                 obs::log_error("audit_reopen_failed",
                                {{"error", reopened.error().to_string()},
                                 {"action", "kept writing to the open file"}});
+                // Into the file still open, which an operator reads anyway.
+                audit_->record("audit_reopen_failed", {{"error", reopened.error().to_string()}});
             }
         }
         if (Status reloaded = reload_security(); !reloaded.ok()) {
@@ -461,6 +463,10 @@ void Daemon::stop() {
     admin_io_.stop();
     if (admin_thread_.joinable()) {
         admin_thread_.join();
+    }
+    if (audit_) {
+        // Its absence at the end of a file means a crash or a cut file.
+        audit_->record("audit_stopped", {{"reason", "orderly shutdown"}});
     }
     obs::log_info("shutdown_complete");
 }
