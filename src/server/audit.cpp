@@ -122,7 +122,10 @@ void AuditLog::record(std::string_view event, std::initializer_list<obs::Field> 
             // Without memory to format the report, a fixed one, which needs
             // none.
             constexpr std::string_view kFallback = "rivetd: an audit log write failed\n";
-            (void)::write(STDERR_FILENO, kFallback.data(), kFallback.size());
+            // Nothing more can be done if this fails too. A void cast does
+            // not silence glibc's warn_unused_result under _FORTIFY_SOURCE.
+            [[maybe_unused]] const ssize_t ignored =
+                ::write(STDERR_FILENO, kFallback.data(), kFallback.size());
         }
     }
 }
